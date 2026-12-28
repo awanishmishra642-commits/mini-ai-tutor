@@ -807,8 +807,8 @@ PAGE = r"""<!DOCTYPE html>
       <p class="avatar-name">Margaret, 82</p>
       <p class="caption" id="caption" aria-live="polite"></p>
       <div class="talk-row">
-        <button id="talkBtn" type="button" aria-label="Hold to talk" aria-describedby="talkHint">Hold<br>to talk</button>
-        <p class="hint" id="talkHint">Press and hold, speak, then let go. Or type below.</p>
+        <button id="talkBtn" type="button" aria-label="Tap to talk" aria-describedby="talkHint">Tap<br>to talk</button>
+        <p class="hint" id="talkHint">Tap once, speak, then tap again to send. Or type below.</p>
       </div>
       <form class="typed" id="typedForm">
         <label for="typedInput" style="position:absolute;left:-9999px">Type what you would say</label>
@@ -916,21 +916,11 @@ if ('speechSynthesis' in window) {
 }
 
 /* ---- Mic test ---- */
-$('micTestBtn').addEventListener('click', async () => {
+$('micTestBtn').addEventListener('click', () => {
   const status = $('micStatus');
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    status.textContent = 'Microphone is not available in this browser. You can type instead.';
-    return;
-  }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
-    stream.getTracks().forEach(t => t.stop());
-    status.textContent = (window.SpeechRecognition || window.webkitSpeechRecognition)
-      ? 'Microphone works and this browser supports voice input. Hold the button and speak.'
-      : 'Microphone works, but this browser has no speech recognition - please type, or use Chrome/Edge for voice.';
-  } catch (e) {
-    status.textContent = 'Microphone was denied. That is fine - you can type your replies instead.';
-  }
+  status.textContent = (window.SpeechRecognition || window.webkitSpeechRecognition)
+    ? 'Voice input is ready. In the session, tap the round button once, speak, then tap it again to send. Allow the microphone if the browser asks.'
+    : 'This browser has no speech recognition, so please type your replies - or open this page in Chrome or Edge for voice.';
 });
 
 /* ---- Session flow ---- */
@@ -1032,7 +1022,7 @@ $('typedForm').addEventListener('submit', async e => {
      if the final result arrives after release;
    - Margaret's voice is stopped before listening, so the mic does
      not hear her instead of the student. */
-let holding = false, recActive = false, sentThisHold = false;
+let holding = false, recActive = false, sentThisHold = false, recRestarts = 0;
 let finalTranscript = '', interimTranscript = '', fatalMicError = false;
 let finishTimer = null;
 
@@ -1040,7 +1030,7 @@ function newRecognition() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) return null;
   const rec = new SR();
-  rec.lang = 'en-GB';
+  rec.lang = 'en-IN';  // Indian English: recognises the students best
   rec.interimResults = true;
   rec.continuous = true;
   rec.onresult = e => {
@@ -1067,9 +1057,22 @@ function newRecognition() {
   };
   rec.onend = () => {
     recActive = false;
-    if (holding && !fatalMicError) {
-      setTimeout(() => { if (holding) startRecognition(); }, 150);
-    } else if (!sentThisHold) {
+    if (!holding || fatalMicError) {
+      if (!sentThisHold) finishHold();
+      return;
+    }
+    // iPhone Safari ends recognition after one phrase and restarting
+    // it in a loop breaks the mic. If we heard words, send them.
+    if ((finalTranscript + interimTranscript).trim()) {
+      holding = false;
+      resetTalkButton();
+      finishHold();
+    } else if (recRestarts < 2) {
+      recRestarts++;
+      setTimeout(() => { if (holding) startRecognition(); }, 250);
+    } else {
+      holding = false;
+      resetTalkButton();
       finishHold();
     }
   };
@@ -1092,30 +1095,33 @@ function startRecognition() {
 
 function resetTalkButton() {
   $('talkBtn').classList.remove('listening');
-  $('talkBtn').innerHTML = 'Hold<br>to talk';
+  $('talkBtn').innerHTML = 'Tap<br>to talk';
 }
 
 function startListening(e) {
   e.preventDefault();
-  if (busy || holding || $('talkBtn').disabled) return;
+  if (holding) { releaseListening(e); return; }  // second tap sends
+  if (busy || $('talkBtn').disabled) return;
   if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) {
     $('talkStatus').textContent =
       'Voice input is not supported in this browser. Please type instead.';
     $('typedInput').focus();
     return;
   }
-  try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
   if ('speechSynthesis' in window) speechSynthesis.cancel();
   holding = true;
+  recRestarts = 0;
   sentThisHold = false;
   fatalMicError = false;
   finalTranscript = '';
   interimTranscript = '';
   $('typedInput').value = '';
   $('talkBtn').classList.add('listening');
-  $('talkBtn').innerHTML = 'Listening…<br>let go to send';
-  $('talkStatus').textContent = 'Listening… speak now, let go when you finish.';
-  startRecognition();
+  $('talkBtn').innerHTML = 'Listening…<br>tap to send';
+  $('talkStatus').textContent = 'Listening… speak now, tap the button again when you finish.';
+  // Small pause after stopping Margaret's voice: starting the mic in
+  // the same instant breaks recognition on iPhone Safari.
+  setTimeout(() => { if (holding) startRecognition(); }, 350);
 }
 
 function releaseListening(e) {
@@ -1142,19 +1148,14 @@ function finishHold() {
     sendTurn(text).then(ok => { if (ok) $('typedInput').value = ''; });
   } else if (!fatalMicError) {
     $('talkStatus').textContent =
-      'I did not hear anything. Hold the button, speak, then let go - or type instead.';
+      'I did not hear anything. Tap the button, speak, then tap again - or type instead.';
   }
 }
 
-$('talkBtn').addEventListener('pointerdown', startListening);
-$('talkBtn').addEventListener('pointerup', releaseListening);
-$('talkBtn').addEventListener('pointercancel', releaseListening);
+$('talkBtn').addEventListener('click', startListening);
 $('talkBtn').addEventListener('contextmenu', e => e.preventDefault());
 $('talkBtn').addEventListener('keydown', e => {
   if (e.key === ' ' && !e.repeat) startListening(e);
-});
-$('talkBtn').addEventListener('keyup', e => {
-  if (e.key === ' ') releaseListening(e);
 });
 
 /* ---- End + feedback ---- */

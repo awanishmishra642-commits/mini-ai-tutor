@@ -55,7 +55,7 @@ GEMINI_API_KEY=your-key GEMINI_MODEL=gemini-3.1-flash-lite python3 app.py
 - **Feedback:** "End session" scores communication, consent and dignity.
   Each score shows an **exact quote** from the student's own turns
   (never invented), a better alternative, and a trust timeline.
-- **Voice:** browser `SpeechRecognition` (hold-to-talk) and
+- **Voice:** browser `SpeechRecognition` (tap-to-talk) and
   `speechSynthesis`, with a typed fallback. Mic denial, unsupported
   browsers, API errors and rate limits (HTTP 429) all degrade to typing
   or the scripted fallback instead of breaking.
