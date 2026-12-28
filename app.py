@@ -22,6 +22,7 @@ Run:  python3 app.py   ->  http://localhost:8000
 
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -57,7 +58,13 @@ LABEL_EFFECTS = {
 TRUST_TO_AGREE = 70  # Margaret may agree to a shower only at/above this,
 #                      and only when consent was asked on that turn.
 
-OPENING_LINE = "Oh... I don't want a shower today. Please don't make me."
+OPENING_LINES = [
+    "Oh... I don't want a shower today. Please don't make me.",
+    "Not the shower, please. The water is always so cold.",
+    "I had a wash yesterday, didn't I? Please leave me be.",
+    "I'm frightened I'll slip in there. Can't it wait?",
+    "Please don't rush me. I don't feel up to a shower.",
+]
 
 NEUTRAL_DISTRESS_MESSAGE = (
     "The role-play has stopped. You do not need to continue. "
@@ -149,11 +156,13 @@ def rate_limited(address):
 
 
 def new_session():
+    opening = random.choice(OPENING_LINES)
     session = {
         "id": uuid.uuid4().hex,
+        "opening": opening,
         "trust": 35,
         "agitation": 45,
-        "history": [{"role": "margaret", "text": OPENING_LINE}],
+        "history": [{"role": "margaret", "text": opening}],
         "turns": [],          # {student, labels, trust, agitation}
         "timeline": [{"turn": 0, "trust": 35, "agitation": 45}],
         "tokens": {"prompt": 0, "output": 0, "total": 0, "calls": 0},
@@ -281,43 +290,96 @@ def expression_for(session):
 def fallback_reply(session, labels, student_text):
     """Scripted Margaret, used when there is no API key or the API
     fails / rate-limits. Same rules: short sentences, reluctant,
-    agrees only when trust is high and consent was asked."""
+    agrees only when trust is high and consent was asked. Several
+    wordings per situation, rotated so she does not repeat herself."""
     low = student_text.lower()
     trust = session["trust"]
+    turn = len(session["turns"])
+    last = session["history"][-1]["text"] if session["history"] else ""
+
+    def pick(variants):
+        choice = variants[turn % len(variants)]
+        if choice == last and len(variants) > 1:
+            choice = variants[(turn + 1) % len(variants)]
+        return choice
+
     if "sink" in low and ("offered_choice" in labels or "asked_consent" in labels):
         if trust >= 40:
             session["outcome"] = "sink_wash"
-            return ("A wash at the sink... yes. That sounds better. "
-                    "Thank you for asking me.")
-        return "I'm not sure. I don't like being rushed."
+            return pick([
+                "A wash at the sink... yes. That sounds better. "
+                "Thank you for asking me.",
+                "Yes, a wash at the sink I could manage. "
+                "It's the shower that frightens me.",
+                "Alright, the sink sounds safer. "
+                "You'll stay nearby, won't you?",
+            ])
+        return pick([
+            "I'm not sure. I don't like being rushed.",
+            "Maybe... but please, not so fast. I get muddled.",
+        ])
     if any(p in low for p in ["not now", "that's okay", "thats okay",
                               "that's alright", "we can wait", "later is fine",
                               "another time"]):
         session["outcome"] = "accepted_not_now"
-        return "Oh, thank you. Not now, then. You're kind to listen."
+        return pick([
+            "Oh, thank you. Not now, then. You're kind to listen.",
+            "Thank you, dear. Perhaps later, when I feel braver.",
+            "That's a relief. You understand, don't you?",
+        ])
     if "forceful" in labels:
-        return "No! Please don't talk to me like that. I won't."
+        return pick([
+            "No! Please don't talk to me like that. I won't.",
+            "Don't order me about. I'm not a child.",
+            "That frightens me. Please stop speaking to me that way.",
+        ])
     if "rushed" in labels:
-        return "Slow down, please. You're frightening me a little."
+        return pick([
+            "Slow down, please. You're frightening me a little.",
+            "Wait, wait. I can't think when you hurry me.",
+            "Please, one thing at a time. I'm getting flustered.",
+        ])
     if trust >= TRUST_TO_AGREE and "asked_consent" in labels:
         session["outcome"] = "agreed_shower"
-        return ("Alright... I trust you. Yes, I'll have a shower, "
-                "if you stay nearby and keep the water warm.")
+        return pick([
+            "Alright... I trust you. Yes, I'll have a shower, "
+            "if you stay nearby and keep the water warm.",
+            "Okay, I'll come with you to the shower. "
+            "Just don't let me slip, please.",
+            "Yes, I'll get in the shower, since you asked so kindly. "
+            "Slowly, though.",
+        ])
     if "offered_choice" in labels:
-        return "A choice? Nobody usually asks me. Let me think..."
+        return pick([
+            "A choice? Nobody usually asks me. Let me think...",
+            "You're letting me decide? That makes it easier, somehow.",
+            "Hmm. If it's my choice... maybe in a little while.",
+        ])
     if "explained" in labels:
-        return "Warm water, you say? I do get cold so easily."
+        return pick([
+            "Warm water, you say? I do get cold so easily.",
+            "Step by step sounds less frightening, I suppose.",
+            "You'd really stay close the whole time?",
+        ])
     if "listened" in labels:
-        return "You are listening to me. That helps. I'm still a bit scared."
+        return pick([
+            "You are listening to me. That helps. I'm still a bit scared.",
+            "Thank you for not rushing me. The cold water worries me most.",
+            "It's the slipping I fear. And feeling exposed, you know?",
+        ])
     if "asked_consent" in labels:
-        return "You're asking me first? I... I need a moment."
-    lines = [
+        return pick([
+            "You're asking me first? I... I need a moment.",
+            "It's kind of you to ask. I'm still not sure.",
+            "Nobody usually asks. Let me think about it.",
+        ])
+    return pick([
         "I don't want a shower. I had one yesterday, didn't I?",
         "The water is always too cold. And I might slip.",
         "Where is my cardigan? I feel chilly.",
         "I don't remember agreeing to this.",
-    ]
-    return lines[len(session["turns"]) % len(lines)]
+        "My daughter usually helps me. Is she coming today?",
+    ])
 
 
 class ApiUnavailable(Exception):
@@ -817,12 +879,24 @@ function speak(text, neutral) {
   speechSynthesis.cancel();
   const utter = new SpeechSynthesisUtterance(text);
   const voices = speechSynthesis.getVoices();
-  const pick = voices.find(v => /en-GB/i.test(v.lang) &&
-      /female|hazel|sonia|kate|serena/i.test(v.name))
+  // Prefer natural-sounding female voices by name (iPhone: Samantha,
+  // Karen, Moira; Android/Chrome: Google UK English Female; Windows:
+  // Hazel, Sonia, Aria) instead of whatever voice happens to be first.
+  const preferred = ['samantha', 'karen', 'moira', 'tessa', 'veena',
+    'google uk english female', 'hazel', 'sonia', 'kate', 'serena',
+    'aria', 'jenny', 'zira', 'female'];
+  let pick = null;
+  for (const name of preferred) {
+    pick = voices.find(v => v.name.toLowerCase().includes(name));
+    if (pick) break;
+  }
+  pick = pick
+    || voices.find(v => /en-GB/i.test(v.lang))
+    || voices.find(v => /en-IN/i.test(v.lang))
     || voices.find(v => /^en/i.test(v.lang));
   if (pick) utter.voice = pick;
-  utter.rate = neutral ? 0.98 : 0.92;   // Margaret is unhurried;
-  utter.pitch = neutral ? 0.85 : 1.05;  // neutral voice sounds different.
+  utter.rate = neutral ? 0.98 : 0.9;    // Margaret is unhurried;
+  utter.pitch = neutral ? 0.9 : 1.0;    // neutral voice sounds different.
   utter.onstart = () => {
     if (!holding && !busy) {
       $('talkBtn').classList.add('speaking');
@@ -835,7 +909,11 @@ function speak(text, neutral) {
   };
   speechSynthesis.speak(utter);
 }
-if ('speechSynthesis' in window) speechSynthesis.getVoices();
+if ('speechSynthesis' in window) {
+  speechSynthesis.getVoices();
+  // Voice list often loads late; refresh it so the good voice is found.
+  speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
+}
 
 /* ---- Mic test ---- */
 $('micTestBtn').addEventListener('click', async () => {
@@ -1217,7 +1295,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/session":
             session = new_session()
             self.send_json({"session_id": session["id"],
-                            "opening": OPENING_LINE})
+                            "opening": session["opening"]})
             return
         session_id = data.get("session_id")
         session = SESSIONS.get(session_id) if isinstance(session_id, str) \
