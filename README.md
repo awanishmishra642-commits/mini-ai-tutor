@@ -59,8 +59,10 @@ GEMINI_API_KEY=your-key GEMINI_MODEL=gemini-3.1-flash-lite python3 app.py
   `speechSynthesis`, with a typed fallback. Mic denial, unsupported
   browsers, API errors and rate limits (HTTP 429) all degrade to typing
   or the scripted fallback instead of breaking.
-- **Data:** sessions are in memory only; no database; no real student or
-  resident data. Token counts are logged per session
+- **Data:** sessions are in memory only (no database), expire
+  automatically (30 min after ending, 2 hours inactive), and are capped
+  in number and length; never enter a real resident's details. When AI
+  replies are on, recent turns are sent to Google Gemini. Token counts are logged per session
   (`[tokens] session=… prompt=… output=… total=…`) and shown on the
   feedback screen so cost can be reported.
 
@@ -73,7 +75,10 @@ python3 tests/simulate_students.py
 Plays four scripted students against the real server in fallback mode:
 rushed (trust falls, no agreement, exact-quote feedback), patient
 (trust climbs, Margaret agrees after consent), refusal respected
-("not now" / sink wash counts as good care), and distressed
+("not now" / sink wash counts as good care), distressed, plus
+regression checks: repetition cannot farm trust, generic consent is
+not shower consent, "please stop moving" is not distress, negated
+reassurance is not force, and API hardening (404s, size/type limits)
 (role-play stops, trainer message, session ended). It also checks that
 harsh words aimed at Margaret are not treated as student distress.
 
