@@ -485,7 +485,7 @@ PAGE = r"""<!DOCTYPE html>
     cursor: pointer; color: #fff; font-size: 19px; font-weight: 800;
     background: radial-gradient(circle at 35% 30%, #4aa58c, #2f7d6b);
     box-shadow: 0 14px 30px rgba(47,125,107,.35); touch-action: none;
-    user-select: none; -webkit-user-select: none; }
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   #talkBtn.listening { background: radial-gradient(circle at 35% 30%, #e08a4c, #b3402e);
     transform: scale(1.05); }
   .hint { color: #6b7c8c; font-size: 14.5px; text-align: center; }
@@ -719,58 +719,142 @@ $('typedForm').addEventListener('submit', e => {
   $('typedInput').value = '';
 });
 
-/* ---- Hold to talk ---- */
-function setupRecognition() {
+/* ---- Hold to talk ----
+   Reliable hold behaviour:
+   - pointer capture, so sliding a finger/mouse off the button does
+     not stop the recording;
+   - continuous recognition that restarts itself if the browser ends
+     it mid-hold (Chrome does this after short silences);
+   - the transcript is accumulated and sent ONCE, when the button is
+     released and recognition has finished - so words are not lost
+     if the final result arrives after release;
+   - Margaret's voice is stopped before listening, so the mic does
+     not hear her instead of the student. */
+let holding = false, recActive = false, sentThisHold = false;
+let finalTranscript = '', interimTranscript = '', fatalMicError = false;
+let finishTimer = null;
+
+function newRecognition() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) return null;
   const rec = new SR();
-  rec.lang = 'en-GB'; rec.interimResults = true; rec.continuous = false;
+  rec.lang = 'en-GB';
+  rec.interimResults = true;
+  rec.continuous = true;
   rec.onresult = e => {
-    let finalText = '', interim = '';
-    for (const result of e.results) {
-      if (result.isFinal) finalText += result[0].transcript;
-      else interim += result[0].transcript;
+    interimTranscript = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const result = e.results[i];
+      if (result.isFinal) finalTranscript += result[0].transcript + ' ';
+      else interimTranscript += result[0].transcript;
     }
-    $('typedInput').value = finalText || interim;
-    if (finalText) sendTurn(finalText);
+    $('typedInput').value = (finalTranscript + interimTranscript).trim();
   };
   rec.onerror = e => {
-    stopListening();
-    $('talkStatus').textContent = e.error === 'not-allowed'
-      ? 'Microphone was denied. Please type your reply instead.'
-      : 'I could not hear that clearly. Please try again, or type instead.';
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed'
+        || e.error === 'audio-capture') {
+      fatalMicError = true;
+      holding = false;
+      sentThisHold = true;  // do not send a half-heard turn
+      resetTalkButton();
+      $('talkStatus').textContent =
+        'Microphone was denied or unavailable. Please type your reply instead.';
+      $('typedInput').focus();
+    }
+    // 'no-speech' / 'aborted' / 'network': onend restarts us if still held.
   };
-  rec.onend = stopListening;
+  rec.onend = () => {
+    recActive = false;
+    if (holding && !fatalMicError) {
+      setTimeout(() => { if (holding) startRecognition(); }, 150);
+    } else if (!sentThisHold) {
+      finishHold();
+    }
+  };
   return rec;
 }
+
+function startRecognition() {
+  recognition = newRecognition();
+  if (!recognition) return false;
+  try {
+    recognition.start();
+    recActive = true;
+    return true;
+  } catch (err) {
+    // Browser not ready to restart yet; try once more shortly.
+    setTimeout(() => { if (holding && !recActive) startRecognition(); }, 300);
+    return true;
+  }
+}
+
+function resetTalkButton() {
+  $('talkBtn').classList.remove('listening');
+  $('talkBtn').innerHTML = 'Hold<br>to talk';
+}
+
 function startListening(e) {
   e.preventDefault();
-  if (busy || listening) return;
-  recognition = recognition || setupRecognition();
-  if (!recognition) {
+  if (busy || holding || $('talkBtn').disabled) return;
+  if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) {
     $('talkStatus').textContent =
       'Voice input is not supported in this browser. Please type instead.';
     $('typedInput').focus();
     return;
   }
-  try {
-    recognition.start();
-    listening = true;
-    $('talkBtn').classList.add('listening');
-    $('talkBtn').innerHTML = 'Listening…<br>let go to send';
-  } catch (err) { /* already running */ }
+  try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  holding = true;
+  sentThisHold = false;
+  fatalMicError = false;
+  finalTranscript = '';
+  interimTranscript = '';
+  $('typedInput').value = '';
+  $('talkBtn').classList.add('listening');
+  $('talkBtn').innerHTML = 'Listening…<br>let go to send';
+  $('talkStatus').textContent = 'Listening… speak now, let go when you finish.';
+  startRecognition();
 }
-function stopListening() {
-  if (recognition && listening) { try { recognition.stop(); } catch (e) {} }
-  listening = false;
-  $('talkBtn').classList.remove('listening');
-  $('talkBtn').innerHTML = 'Hold<br>to talk';
+
+function releaseListening(e) {
+  if (e) e.preventDefault();
+  if (!holding) return;
+  holding = false;
+  resetTalkButton();
+  if (recognition && recActive) {
+    try { recognition.stop(); } catch (err) {}
+    // Send whatever we heard even if onend never fires.
+    finishTimer = setTimeout(finishHold, 1400);
+  } else {
+    finishHold();
+  }
 }
+
+function finishHold() {
+  if (finishTimer) { clearTimeout(finishTimer); finishTimer = null; }
+  if (sentThisHold) return;
+  sentThisHold = true;
+  const text = (finalTranscript + interimTranscript).trim();
+  $('typedInput').value = '';
+  if (text) {
+    $('talkStatus').textContent = '';
+    sendTurn(text);
+  } else if (!fatalMicError) {
+    $('talkStatus').textContent =
+      'I did not hear anything. Hold the button, speak, then let go - or type instead.';
+  }
+}
+
 $('talkBtn').addEventListener('pointerdown', startListening);
-$('talkBtn').addEventListener('pointerup', stopListening);
-$('talkBtn').addEventListener('pointerleave', stopListening);
-$('talkBtn').addEventListener('keydown', e => { if (e.key === ' ') startListening(e); });
-$('talkBtn').addEventListener('keyup', e => { if (e.key === ' ') stopListening(); });
+$('talkBtn').addEventListener('pointerup', releaseListening);
+$('talkBtn').addEventListener('pointercancel', releaseListening);
+$('talkBtn').addEventListener('contextmenu', e => e.preventDefault());
+$('talkBtn').addEventListener('keydown', e => {
+  if (e.key === ' ' && !e.repeat) startListening(e);
+});
+$('talkBtn').addEventListener('keyup', e => {
+  if (e.key === ' ') releaseListening(e);
+});
 
 /* ---- End + feedback ---- */
 $('endBtn').addEventListener('click', async () => {
