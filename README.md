@@ -1,66 +1,94 @@
-# Mini AI Tutor
+# Margaret — Care Practice
 
-A small command-line teaching agent built for the GEMINI AI Agent
-Development Intern assignment.
+A small voice-practice app for student care workers. The student talks
+(by voice or typing) with **Margaret**, a fictional 82-year-old resident
+with mild memory loss who is reluctant to shower. The goal is kind,
+consent-based care: explain, offer choices, listen, and ask permission.
+Accepting "not now", or offering a wash at the sink, also counts as
+good care.
 
-## What it does
+This app replaces the earlier Mini AI Tutor in this repository; the
+repository and Render service keep their original name (`mini-ai-tutor`).
 
-1. You pick a topic (Photosynthesis, Fractions, Newton's Laws, The Water Cycle, Electricity Basics, or The Solar System).
-2. It explains the topic in simple words first (ELI5 style).
-3. Then it gives a detailed, point-wise explanation.
-4. It asks 3 quiz questions, one at a time.
-5. Every answer gets instant feedback: correct or not, and why.
-6. At the end it shows your final score out of 3.
+## File plan
 
-## How to run
+| File | What it does |
+|---|---|
+| `app.py` | Everything: Python server, Gemini call, trust/agitation logic, distress safety check, feedback scoring, and the three-screen HTML/CSS/JS frontend. Standard library only. |
+| `tests/simulate_students.py` | Scripted rushed / patient / refusal / distressed students against the real server. |
+| `render.yaml` | Render Blueprint: free web service, start command, env vars. |
+| `requirements.txt` | No dependencies (standard library only). |
+| `.env.example` | The two environment variables, with no real key. |
 
-No installation needed - only Python 3.
-
-Web version (browser):
+## Run locally
 
 ```bash
 python3 app.py
-# then open http://localhost:8000
+# open http://localhost:8000
 ```
 
-Pick a topic, read the simple and detailed explanations, and click
-answers in the quiz. `app.py` uses only Python's built-in
-`http.server`, with two small JSON endpoints (`/api/topics`,
-`/api/topic`), so it deploys anywhere Python runs - set the start
-command to `python3 app.py` (the port is 8000 locally; on a host,
-the app reads the host's `PORT` env var and binds `0.0.0.0`, so it deploys as-is; `render.yaml` is included for Render).
-
-CLI version (terminal):
+With a Gemini key (optional locally — without one, a scripted fallback
+keeps practice running and the screen says so):
 
 ```bash
-python3 tutor.py
+GEMINI_API_KEY=your-key GEMINI_MODEL=gemini-3.1-flash-lite python3 app.py
 ```
 
-Type a topic name, press Enter to move from the simple explanation to
-the detailed one, and answer quiz questions by typing 1, 2 or 3.
-Type `quit` to exit.
+## How it works
 
-## Design
+- **Model turn:** for each student turn, Gemini returns JSON only —
+  Margaret's `reply`, behaviour `labels` (`rushed`, `forceful`,
+  `explained`, `offered_choice`, `used_name`, `listened`,
+  `asked_consent`), and a `distress` flag. The key is read from the
+  server environment and never reaches the browser.
+- **Python owns the state:** trust and agitation (0–100) are updated by
+  code from the labels — force and rushing lower trust; patience,
+  choice and explanation raise it. Margaret may agree to a shower only
+  if trust ≥ 70 **and** consent was asked that turn; code enforces this
+  even if the model tries to agree early.
+- **Safety first:** student distress is checked before Margaret replies,
+  first with a phrase list in `app.py` (works even if the API is down),
+  then with the model flag. Harsh words aimed at Margaret are labelled
+  `forceful`, not distress. On distress the role-play stops, a neutral
+  voice speaks, the screen changes, and the student is told to contact
+  their trainer. A **Trainer help** button is visible on every screen.
+- **Feedback:** "End session" scores communication, consent and dignity.
+  Each score shows an **exact quote** from the student's own turns
+  (never invented), a better alternative, and a trust timeline.
+- **Voice:** browser `SpeechRecognition` (hold-to-talk) and
+  `speechSynthesis`, with a typed fallback. Mic denial, unsupported
+  browsers, API errors and rate limits (HTTP 429) all degrade to typing
+  or the scripted fallback instead of breaking.
+- **Data:** sessions are in memory only; no database; no real student or
+  resident data. Token counts are logged per session
+  (`[tokens] session=… prompt=… output=… total=…`) and shown on the
+  feedback screen so cost can be reported.
 
-- `topics.py` holds only data: for each topic, the ELI5 text, the
-  detailed points, and 3 quiz questions with answers and reasons.
-- `tutor.py` holds only the flow: pick a topic, explain, quiz, score.
-  Each function does one job (`pick_topic`, `explain`, `run_quiz`,
-  `main`).
+## Tests
 
-Data and flow are kept separate on purpose. The assignment allows mock
-logic, so explanations come from `topics.py` instead of an LLM API.
-Adding a new topic means adding one entry to `topics.py` - the tutor
-code does not change. The same separation means a real LLM API could
-later replace the data source without changing the flow.
+```bash
+python3 tests/simulate_students.py
+```
 
-## What I would improve with more time
+Plays four scripted students against the real server in fallback mode:
+rushed (trust falls, no agreement, exact-quote feedback), patient
+(trust climbs, Margaret agrees after consent), refusal respected
+("not now" / sink wash counts as good care), and distressed
+(role-play stops, trainer message, session ended). It also checks that
+harsh words aimed at Margaret are not treated as student distress.
 
-- Connect a real LLM API so the tutor can explain any topic the user
-  types, not only the six built-in ones, and generate fresh quiz
-  questions each session.
-- Make it adaptive: if the user answers wrong, re-explain that part in
-  simpler words and ask a follow-up question before moving on.
-- Add session memory so the tutor remembers past scores per topic and
-  suggests revising weak topics first.
-- Add difficulty levels (easy/medium/hard) for the quiz questions.
+## Deploy on Render
+
+Settings (also in `render.yaml`):
+
+- **Runtime:** Python 3 · **Plan:** Free
+- **Build command:** `true` (nothing to install)
+- **Start command:** `python3 app.py`
+- **Environment variables:**
+  - `GEMINI_API_KEY` — your key (set in Render → Environment; never commit it)
+  - `GEMINI_MODEL` — `gemini-3.1-flash-lite` (default if unset)
+- The app reads Render's `PORT` and binds `0.0.0.0`.
+
+Without `GEMINI_API_KEY` the deployed app still runs in scripted
+fallback mode, including the distress safety check — useful for a demo,
+but set the key for real practice sessions.

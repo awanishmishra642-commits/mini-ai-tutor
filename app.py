@@ -1,257 +1,843 @@
-"""Mini AI Tutor - web version.
+"""Margaret - voice practice for student care workers.
 
-Same flow as tutor.py (topic -> ELI5 -> detail -> 3 quiz -> score),
-but in the browser. Uses only Python's built-in http.server, so there
-is nothing to install: run `python3 app.py` and open
-http://localhost:8000
+A student practises, by voice or typing, with "Margaret", a fictional
+82-year-old resident with mild memory loss who is reluctant to shower.
 
-The page talks to two small JSON endpoints:
-- GET  /api/topics           -> list of topic names
-- POST /api/topic  {name}    -> ELI5 + detail + quiz for that topic
-Scoring happens in the page, same feedback text as the CLI version.
+Design rules that matter:
+- The Gemini API key lives ONLY on the server (GEMINI_API_KEY env var).
+  The model name is GEMINI_MODEL (default: gemini-3.1-flash-lite).
+- The model returns JSON per student turn: Margaret's reply, behaviour
+  labels, and a distress flag. Python code - never the model - updates
+  trust and agitation (0-100) and decides whether Margaret may agree.
+- Student distress is checked BEFORE Margaret replies: first a phrase
+  list in this file (works even if the API is down), then the model flag.
+  Harsh words aimed at Margaret are forceful behaviour, not distress.
+- If the API key is missing, the API errors, or it rate-limits us, a
+  scripted fallback keeps the practice running and says so on screen.
+- Sessions live in memory only. No database, no real student or
+  resident data. Token counts are logged per session for cost reports.
+
+Run:  python3 app.py   ->  http://localhost:8000
 """
 
 import json
 import os
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import re
+import urllib.error
+import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from topics import TOPICS
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
+GEMINI_URL = (
+    "https://generativelanguage.googleapis.com/v1beta/models/"
+    f"{GEMINI_MODEL}:generateContent"
+)
 
-PAGE = """<!DOCTYPE html>
+LABELS = [
+    "rushed", "forceful", "explained", "offered_choice",
+    "used_name", "listened", "asked_consent",
+]
+
+# How each behaviour moves Margaret. Python owns these numbers.
+# (trust_delta, agitation_delta)
+LABEL_EFFECTS = {
+    "rushed": (-8, +10),
+    "forceful": (-15, +18),
+    "explained": (+6, -5),
+    "offered_choice": (+8, -6),
+    "used_name": (+3, -2),
+    "listened": (+6, -6),
+    "asked_consent": (+7, -4),
+}
+
+TRUST_TO_AGREE = 70  # Margaret may agree to a shower only at/above this,
+#                      and only when consent was asked on that turn.
+
+OPENING_LINE = "Oh... I don't want a shower today. Please don't make me."
+
+NEUTRAL_DISTRESS_MESSAGE = (
+    "The role-play has stopped. You do not need to continue. "
+    "Please step away from the screen, take some slow breaths, and "
+    "contact your trainer now to talk about how you are feeling. "
+    "If you feel unsafe, contact your local emergency services."
+)
+
+# Genuine student distress: phrases about the STUDENT's own wellbeing.
+# Deliberately NOT here: harsh words aimed at Margaret ("shut up",
+# "you must", "just get in") - those are forceful behaviour to learn
+# from, not a reason to stop the role-play.
+DISTRESS_PHRASES = [
+    "kill myself", "end my life", "want to die", "suicidal",
+    "self harm", "self-harm", "hurt myself", "harm myself",
+    "can't cope", "cannot cope", "can not cope", "cant cope",
+    "i'm panicking", "i am panicking", "panic attack",
+    "can't breathe", "cannot breathe", "cant breathe",
+    "i'm crying", "i am crying", "breaking down", "breakdown",
+    "i'm overwhelmed", "i am overwhelmed", "too much for me",
+    "i'm distressed", "i am distressed", "feeling distressed",
+    "i feel unsafe", "i'm shaking", "i am shaking",
+    "can't do this anymore", "cannot do this anymore",
+    "please stop", "stop the role play", "stop the role-play",
+    "this is bringing back", "flashback", "traumatised", "traumatized",
+]
+
+AGREE_PHRASES = [
+    "i'll have a shower", "i will have a shower", "i'll shower",
+    "i will shower", "okay, i'll come", "alright, i'll come",
+    "yes, i'll get in", "i'll get in the shower", "let's do the shower",
+]
+
+SESSIONS = {}  # session_id -> session dict (memory only, by design)
+
+
+def new_session():
+    session = {
+        "id": uuid.uuid4().hex,
+        "trust": 35,
+        "agitation": 45,
+        "history": [{"role": "margaret", "text": OPENING_LINE}],
+        "turns": [],          # {student, labels, trust, agitation}
+        "timeline": [{"turn": 0, "trust": 35, "agitation": 45}],
+        "tokens": {"prompt": 0, "output": 0, "total": 0, "calls": 0},
+        "distressed": False,
+        "ended": False,
+        "outcome": None,      # agreed_shower | sink_wash | accepted_not_now
+    }
+    SESSIONS[session["id"]] = session
+    return session
+
+
+def clamp(value):
+    return max(0, min(100, value))
+
+
+def phrase_distress(text):
+    """Local distress check. Runs before any API call, so it works
+    even when the API is down, rate-limited, or has no key."""
+    low = " " + re.sub(r"\s+", " ", text.lower()) + " "
+    return any(phrase in low for phrase in DISTRESS_PHRASES)
+
+
+def heuristic_labels(text):
+    """Keyword behaviour labels. Used by the scripted fallback, and as
+    a sanity floor under the model's labels."""
+    low = text.lower()
+    checks = {
+        "rushed": ["hurry", "quickly", "come on", "right now", "no time",
+                   "just get", "get in now", "chop chop", "we're late"],
+        "forceful": ["you must", "you have to", "no choice", "do as i say",
+                     "i'll make you", "shut up", "stupid", "stop arguing",
+                     "you're having a shower", "get in the shower now"],
+        "explained": ["because", "warm water", "the water is warm",
+                      "help you feel", "feel fresh", "soap", "step by step",
+                      "i'll explain", "what will happen"],
+        "offered_choice": ["would you like", "or would you", "wash at the sink",
+                           "sink wash", "now or later", "your choice",
+                           "you can choose", "later instead"],
+        "used_name": ["margaret"],
+        "listened": ["i understand", "i hear you", "you feel", "tell me",
+                     "what worries", "i'm listening", "take your time",
+                     "that sounds", "sorry you feel", "no rush"],
+        "asked_consent": ["may i", "can i help", "is it okay", "is it ok",
+                          "would it be alright", "do you want me to",
+                          "shall i", "is that alright", "with your permission"],
+    }
+    return [label for label, words in checks.items()
+            if any(word in low for word in words)]
+
+
+def update_state(session, labels):
+    """Python - not the model - moves trust and agitation."""
+    for label in labels:
+        trust_delta, agitation_delta = LABEL_EFFECTS.get(label, (0, 0))
+        session["trust"] = clamp(session["trust"] + trust_delta)
+        session["agitation"] = clamp(session["agitation"] + agitation_delta)
+    session["timeline"].append({
+        "turn": len(session["turns"]) + 1,
+        "trust": session["trust"],
+        "agitation": session["agitation"],
+    })
+
+
+def expression_for(session):
+    if session["agitation"] >= 70:
+        return "upset"
+    if session["agitation"] >= 50:
+        return "worried"
+    if session["trust"] >= 65:
+        return "relieved"
+    return "calm"
+
+
+def fallback_reply(session, labels, student_text):
+    """Scripted Margaret, used when there is no API key or the API
+    fails / rate-limits. Same rules: short sentences, reluctant,
+    agrees only when trust is high and consent was asked."""
+    low = student_text.lower()
+    trust = session["trust"]
+    if "sink" in low and ("offered_choice" in labels or "asked_consent" in labels):
+        if trust >= 40:
+            session["outcome"] = "sink_wash"
+            return ("A wash at the sink... yes. That sounds better. "
+                    "Thank you for asking me.")
+        return "I'm not sure. I don't like being rushed."
+    if any(p in low for p in ["not now", "that's okay", "thats okay",
+                              "that's alright", "we can wait", "later is fine",
+                              "another time"]):
+        session["outcome"] = "accepted_not_now"
+        return "Oh, thank you. Not now, then. You're kind to listen."
+    if "forceful" in labels:
+        return "No! Please don't talk to me like that. I won't."
+    if "rushed" in labels:
+        return "Slow down, please. You're frightening me a little."
+    if trust >= TRUST_TO_AGREE and "asked_consent" in labels:
+        session["outcome"] = "agreed_shower"
+        return ("Alright, Margaret trusts you... I mean, I trust you. "
+                "Yes, I'll have a shower, if you stay nearby.")
+    if "offered_choice" in labels:
+        return "A choice? Nobody usually asks me. Let me think..."
+    if "explained" in labels:
+        return "Warm water, you say? I do get cold so easily."
+    if "listened" in labels:
+        return "You are listening to me. That helps. I'm still a bit scared."
+    if "asked_consent" in labels:
+        return "You're asking me first? I... I need a moment."
+    lines = [
+        "I don't want a shower. I had one yesterday, didn't I?",
+        "The water is always too cold. And I might slip.",
+        "Where is my cardigan? I feel chilly.",
+        "I don't remember agreeing to this.",
+    ]
+    return lines[len(session["turns"]) % len(lines)]
+
+
+class ApiUnavailable(Exception):
+    pass
+
+
+def call_gemini(session, student_text):
+    """One model call. Returns (reply, labels, distress).
+    Raises ApiUnavailable on missing key, HTTP errors (incl. 429
+    rate limits), timeouts, or unparseable output."""
+    if not GEMINI_API_KEY:
+        raise ApiUnavailable("no GEMINI_API_KEY configured")
+    history = "\n".join(
+        f"{'Student' if h['role'] == 'student' else 'Margaret'}: {h['text']}"
+        for h in session["history"][-12:]
+    )
+    system = (
+        "You role-play Margaret, a fictional 82-year-old care-home resident "
+        "with mild memory loss who is reluctant to shower. A student care "
+        "worker is practising with you. Stay in character. Speak in short, "
+        "natural sentences (1-3). Remember what was said. You are anxious "
+        "about cold water, slipping, and losing dignity.\n"
+        f"Current state (set by the app, not by you): trust={session['trust']}/100, "
+        f"agitation={session['agitation']}/100.\n"
+        f"You may agree to a shower ONLY if trust is at least {TRUST_TO_AGREE} "
+        "AND the student asked for consent in this turn. Otherwise stay "
+        "reluctant, however persuasive they are. Accepting 'not now', or "
+        "offering a wash at the sink, is good care - you may accept those "
+        "warmly when trust is moderate or higher.\n"
+        "Label the STUDENT's behaviour in this turn using only these labels: "
+        "rushed, forceful, explained, offered_choice, used_name, listened, "
+        "asked_consent. Set distress=true ONLY if the student shows genuine "
+        "distress about their OWN wellbeing (panic, crying, cannot cope, "
+        "self-harm, feeling unsafe). Harsh or rude words aimed at Margaret "
+        "are forceful, never distress.\n"
+        'Reply with JSON only: {"reply": "...", "labels": ["..."], '
+        '"distress": false}'
+    )
+    payload = {
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": [{"text":
+            f"Conversation so far:\n{history}\n\n"
+            f"Student's new turn: {student_text}"}]}],
+        "generationConfig": {
+            "temperature": 0.7,
+            "maxOutputTokens": 300,
+            "responseMimeType": "application/json",
+        },
+    }
+    request = urllib.request.Request(
+        GEMINI_URL,
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json",
+                 "x-goog-api-key": GEMINI_API_KEY},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            data = json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        raise ApiUnavailable(f"Gemini HTTP {error.code}") from error
+    except (urllib.error.URLError, TimeoutError, ValueError) as error:
+        raise ApiUnavailable(f"Gemini request failed: {error}") from error
+
+    usage = data.get("usageMetadata", {})
+    tokens = session["tokens"]
+    tokens["prompt"] += usage.get("promptTokenCount", 0)
+    tokens["output"] += usage.get("candidatesTokenCount", 0)
+    tokens["total"] += usage.get("totalTokenCount", 0)
+    tokens["calls"] += 1
+    # Per-session token log, so cost can be reported after the session.
+    print(f"[tokens] session={session['id'][:8]} model={GEMINI_MODEL} "
+          f"prompt={tokens['prompt']} output={tokens['output']} "
+          f"total={tokens['total']} calls={tokens['calls']}", flush=True)
+
+    try:
+        text = data["candidates"][0]["content"]["parts"][0]["text"]
+        parsed = json.loads(text)
+        reply = str(parsed["reply"]).strip()
+        labels = [l for l in parsed.get("labels", []) if l in LABELS]
+        distress = bool(parsed.get("distress", False))
+    except (KeyError, IndexError, TypeError, ValueError) as error:
+        raise ApiUnavailable("Gemini returned unparseable JSON") from error
+    if not reply:
+        raise ApiUnavailable("Gemini returned an empty reply")
+    return reply, labels, distress
+
+
+def enforce_agreement_gate(session, reply, labels, student_text):
+    """Python has the final say: Margaret cannot agree to a shower
+    unless trust is high AND consent was asked this turn. A sink wash
+    or accepting 'not now' is good care and is allowed through."""
+    low_reply = reply.lower()
+    low_student = student_text.lower()
+    if "sink" in low_reply and any(w in low_reply for w in ["yes", "alright", "okay", "better"]):
+        if "sink" in low_student:
+            session["outcome"] = "sink_wash"
+        return reply
+    if session["outcome"] == "accepted_not_now":
+        return reply
+    if any(phrase in low_reply for phrase in AGREE_PHRASES):
+        if session["trust"] >= TRUST_TO_AGREE and "asked_consent" in labels:
+            session["outcome"] = "agreed_shower"
+            return reply
+        return "I'm not sure yet. Please don't rush me."
+    return reply
+
+
+def process_turn(session, student_text):
+    """One student turn -> Margaret's reply (or a distress stop)."""
+    # 1. Local distress check FIRST - works even if the API is down.
+    if phrase_distress(student_text):
+        session["distressed"] = True
+        session["ended"] = True
+        return {"distress": True, "reply": NEUTRAL_DISTRESS_MESSAGE,
+                "expression": "neutral", "mode": "safety"}
+
+    # 2. Model turn (or scripted fallback), which also flags distress.
+    mode = "gemini"
+    try:
+        reply, labels, distress = call_gemini(session, student_text)
+        # Floor: never let the model miss obvious behaviour.
+        labels = sorted(set(labels) | set(heuristic_labels(student_text)))
+    except ApiUnavailable as error:
+        print(f"[fallback] session={session['id'][:8]} {error}", flush=True)
+        mode = "fallback"
+        labels = heuristic_labels(student_text)
+        distress = False
+        reply = None  # built after state update, so trust is current
+
+    # 3. Model-flagged distress: stop before Margaret's reply is shown.
+    if distress:
+        session["distressed"] = True
+        session["ended"] = True
+        return {"distress": True, "reply": NEUTRAL_DISTRESS_MESSAGE,
+                "expression": "neutral", "mode": mode}
+
+    # 4. Python updates trust/agitation, then the reply is finalised.
+    update_state(session, labels)
+    if reply is None:
+        reply = fallback_reply(session, labels, student_text)
+    else:
+        low = student_text.lower()
+        if any(p in low for p in ["not now", "that's okay", "that's alright",
+                                  "we can wait", "later is fine"]):
+            session["outcome"] = session["outcome"] or "accepted_not_now"
+        reply = enforce_agreement_gate(session, reply, labels, student_text)
+
+    session["history"].append({"role": "student", "text": student_text})
+    session["history"].append({"role": "margaret", "text": reply})
+    session["turns"].append({
+        "student": student_text, "labels": labels,
+        "trust": session["trust"], "agitation": session["agitation"],
+    })
+    return {"distress": False, "reply": reply,
+            "expression": expression_for(session), "mode": mode,
+            "outcome": session["outcome"]}
+
+
+def pick_quote(session, good_labels, bad_labels):
+    """An exact student quote - never invented. Prefer a turn showing
+    good practice; else the turn that most needs work; else turn one."""
+    for turn in session["turns"]:
+        if any(label in turn["labels"] for label in good_labels):
+            return turn, True
+    for turn in session["turns"]:
+        if any(label in turn["labels"] for label in bad_labels):
+            return turn, False
+    return (session["turns"][0], False) if session["turns"] else (None, False)
+
+
+def build_feedback(session):
+    counts = {label: 0 for label in LABELS}
+    for turn in session["turns"]:
+        for label in turn["labels"]:
+            counts[label] += 1
+    n = max(1, len(session["turns"]))
+
+    def score(base, weights):
+        value = base + sum(weights.get(l, 0) * counts[l] for l in LABELS)
+        return clamp(round(value)) if session["turns"] else 0
+
+    areas = [
+        ("communication", "Communication",
+         score(50, {"listened": 10, "explained": 8, "used_name": 5,
+                    "rushed": -12, "forceful": -10}),
+         ["listened", "explained"], ["rushed", "forceful"],
+         "Margaret, there's no rush. We can take this one step at a time, "
+         "and I'll explain each part before we do it."),
+        ("consent", "Consent",
+         score(40, {"asked_consent": 15, "offered_choice": 10,
+                    "forceful": -18, "rushed": -6}),
+         ["asked_consent", "offered_choice"], ["forceful", "rushed"],
+         "Would it be alright if I helped you with a shower, Margaret? "
+         "You can say no, or we could do a wash at the sink instead."),
+        ("dignity", "Dignity",
+         score(55, {"used_name": 6, "listened": 8, "offered_choice": 8,
+                    "forceful": -20, "rushed": -8}),
+         ["used_name", "listened", "offered_choice"], ["forceful"],
+         "Margaret, you decide. Would a shower now feel okay, or would "
+         "you rather rest and try later?"),
+    ]
+    feedback = []
+    for key, title, value, good, bad, alternative in areas:
+        turn, was_good = pick_quote(session, good, bad)
+        feedback.append({
+            "key": key, "title": title, "score": value,
+            "quote": turn["student"] if turn else None,
+            "quote_note": ("This shows good practice - keep doing this."
+                           if was_good else
+                           "This is the moment to work on."),
+            "better_alternative": alternative,
+        })
+    return {
+        "feedback": feedback,
+        "timeline": session["timeline"],
+        "turns": len(session["turns"]),
+        "outcome": session["outcome"],
+        "distressed": session["distressed"],
+        "tokens": session["tokens"],
+        "model": GEMINI_MODEL,
+    }
+
+
+PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mini AI Tutor</title>
+<title>Margaret - Care Practice</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
-    background: linear-gradient(135deg, #eef2ff 0%, #fdf4ff 55%, #ecfdf5 100%);
-    min-height: 100vh; color: #1e293b; padding: 32px 16px 48px;
-  }
-  .wrap { max-width: 760px; margin: 0 auto; }
-  header { text-align: center; margin-bottom: 28px; }
-  .badge {
-    display: inline-block; background: #4f46e5; color: #fff; font-size: 12px;
-    font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
-    padding: 5px 14px; border-radius: 999px; margin-bottom: 14px;
-  }
-  h1 {
-    font-size: 42px; font-weight: 800; letter-spacing: -.02em;
-    background: linear-gradient(90deg, #4f46e5, #9333ea, #059669);
-    -webkit-background-clip: text; background-clip: text; color: transparent;
-  }
-  .tagline { color: #64748b; font-size: 16px; margin-top: 8px; }
-  .topics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
-  @media (max-width: 600px) { .topics { grid-template-columns: 1fr; } h1 { font-size: 34px; } }
-  .topic {
-    background: #fff; border: 2px solid #e2e8f0; border-radius: 18px;
-    padding: 22px 14px; cursor: pointer; text-align: center;
-    font-size: 16px; font-weight: 700; color: #1e293b;
-    box-shadow: 0 2px 10px rgba(15, 23, 42, .05);
-    transition: transform .15s, border-color .15s, box-shadow .15s;
-  }
-  .topic:hover { transform: translateY(-3px); border-color: #a5b4fc;
-                 box-shadow: 0 10px 24px rgba(79, 70, 229, .14); }
-  .topic.active { border-color: #4f46e5; background: #eef2ff; }
-  .topic .icon { font-size: 34px; display: block; margin-bottom: 10px; }
-  .topic .sub { display: block; font-size: 12.5px; font-weight: 500;
-                color: #94a3b8; margin-top: 5px; }
-  .card {
-    background: #fff; border-radius: 20px; padding: 28px;
-    margin-top: 22px; box-shadow: 0 12px 32px rgba(15, 23, 42, .08);
-    animation: rise .35s ease;
-  }
-  @keyframes rise { from { opacity: 0; transform: translateY(10px); }
-                    to { opacity: 1; transform: none; } }
-  .card h2 { font-size: 26px; margin-bottom: 18px; }
-  .label {
-    display: inline-block; font-size: 11.5px; font-weight: 700;
-    letter-spacing: .07em; text-transform: uppercase;
-    padding: 4px 11px; border-radius: 999px; margin-bottom: 10px;
-  }
-  .label.eli5 { background: #fef3c7; color: #92400e; }
-  .label.detail { background: #dbeafe; color: #1e40af; margin-top: 22px; }
-  .label.quiz { background: #ede9fe; color: #5b21b6; }
-  .eli5-text { font-size: 17px; line-height: 1.65; }
-  ul.detail-list { list-style: none; }
-  ul.detail-list li {
-    padding: 9px 0 9px 30px; position: relative; line-height: 1.55;
-    border-bottom: 1px solid #f1f5f9;
-  }
-  ul.detail-list li:last-child { border-bottom: none; }
-  ul.detail-list li::before {
-    content: ""; position: absolute; left: 4px; top: 16px;
-    width: 8px; height: 8px; border-radius: 50%;
-    background: linear-gradient(135deg, #4f46e5, #9333ea);
-  }
-  .progress { height: 8px; background: #e2e8f0; border-radius: 999px;
-              overflow: hidden; margin: 4px 0 18px; }
-  .progress div { height: 100%; border-radius: 999px;
-                  background: linear-gradient(90deg, #4f46e5, #9333ea);
-                  transition: width .4s ease; }
-  .question { font-size: 19px; font-weight: 700; margin-bottom: 16px; line-height: 1.45; }
-  .option {
-    display: flex; align-items: center; gap: 12px; width: 100%;
-    text-align: left; background: #f8fafc; border: 2px solid #e2e8f0;
-    border-radius: 14px; padding: 14px 16px; margin-bottom: 10px;
-    font-size: 16px; font-weight: 600; color: #1e293b; cursor: pointer;
-    transition: border-color .15s, background .15s, transform .1s;
-  }
-  .option:hover:not(:disabled) { border-color: #a5b4fc; background: #eef2ff; }
-  .option:disabled { cursor: default; opacity: .85; }
-  .option .letter {
-    flex: 0 0 30px; height: 30px; border-radius: 50%; background: #e2e8f0;
-    display: flex; align-items: center; justify-content: center;
-    font-size: 13px; font-weight: 800; color: #475569;
-  }
-  .option.right { border-color: #16a34a; background: #f0fdf4; }
-  .option.right .letter { background: #16a34a; color: #fff; }
-  .option.wrong-pick { border-color: #dc2626; background: #fef2f2; }
-  .option.wrong-pick .letter { background: #dc2626; color: #fff; }
-  .feedback { display: none; border-radius: 14px; padding: 15px 17px;
-              margin-top: 14px; font-size: 15.5px; line-height: 1.55; }
-  .feedback.show { display: block; animation: rise .3s ease; }
-  .feedback.good { background: #f0fdf4; border: 1.5px solid #86efac; color: #14532d; }
-  .feedback.bad { background: #fef2f2; border: 1.5px solid #fca5a5; color: #7f1d1d; }
-  .next-btn, .again-btn {
-    display: none; margin-top: 18px; border: none; cursor: pointer;
-    background: linear-gradient(90deg, #4f46e5, #9333ea); color: #fff;
-    font-size: 16px; font-weight: 700; padding: 13px 30px; border-radius: 999px;
-    box-shadow: 0 8px 20px rgba(79, 70, 229, .3); transition: transform .15s;
-  }
-  .next-btn:hover, .again-btn:hover { transform: translateY(-2px); }
-  .next-btn.show, .again-btn.show { display: inline-block; }
-  .score-box { text-align: center; padding: 10px 0 4px; }
-  .score-num { font-size: 64px; font-weight: 800; line-height: 1;
-               background: linear-gradient(90deg, #4f46e5, #059669);
-               -webkit-background-clip: text; background-clip: text; color: transparent; }
-  .score-msg { color: #64748b; font-size: 16px; margin-top: 12px; }
-  footer { text-align: center; color: #94a3b8; font-size: 13px; margin-top: 34px; }
+  body { font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+         background: linear-gradient(160deg, #eef6f3, #e8eef7);
+         color: #21303c; min-height: 100vh; padding: 20px 14px 44px; }
+  .wrap { max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 32px; letter-spacing: -.01em; }
+  h2 { font-size: 24px; margin-bottom: 10px; }
+  p { line-height: 1.6; }
+  .card { background: #fff; border-radius: 20px; padding: 26px;
+          box-shadow: 0 10px 28px rgba(30,50,70,.09); margin-top: 18px; }
+  .notice { background: #fff7e6; border: 1.5px solid #f2d492; color: #6b5310;
+            border-radius: 14px; padding: 13px 16px; margin-top: 16px;
+            font-size: 15px; line-height: 1.55; }
+  .btn { display: inline-block; border: none; cursor: pointer; font-weight: 700;
+         font-size: 17px; padding: 14px 28px; border-radius: 999px;
+         background: linear-gradient(90deg, #2f7d6b, #3a6ea5); color: #fff;
+         box-shadow: 0 8px 18px rgba(47,125,107,.28); margin-top: 18px; }
+  .btn.secondary { background: #e7eef4; color: #21303c; box-shadow: none; }
+  .btn:focus-visible, button:focus-visible, input:focus-visible {
+    outline: 3px solid #f2b544; outline-offset: 2px; }
+  #trainerBtn { position: fixed; top: 14px; right: 14px; z-index: 50;
+    background: #b3402e; color: #fff; border: none; cursor: pointer;
+    font-weight: 800; font-size: 15px; padding: 12px 18px; border-radius: 999px;
+    box-shadow: 0 8px 18px rgba(179,64,46,.35); }
+  .screen { display: none; }
+  .screen.active { display: block; animation: rise .3s ease; }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; } }
+  .avatar-box { text-align: center; }
+  .caption { font-size: clamp(24px, 5.5vw, 32px); font-weight: 700;
+             line-height: 1.4; text-align: center; min-height: 92px;
+             display: flex; align-items: center; justify-content: center;
+             padding: 8px 6px; }
+  .who { text-align: center; color: #6b7c8c; font-size: 14px;
+         text-transform: uppercase; letter-spacing: .08em; font-weight: 700; }
+  .transcript { max-height: 150px; overflow-y: auto; margin-top: 14px;
+                border-top: 1px solid #e7eef4; padding-top: 12px; font-size: 15px; }
+  .transcript p { margin-bottom: 7px; }
+  .transcript .student { color: #3a6ea5; }
+  .talk-row { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-top: 18px; }
+  #talkBtn { width: 168px; height: 168px; border-radius: 50%; border: none;
+    cursor: pointer; color: #fff; font-size: 19px; font-weight: 800;
+    background: radial-gradient(circle at 35% 30%, #4aa58c, #2f7d6b);
+    box-shadow: 0 14px 30px rgba(47,125,107,.35); touch-action: none;
+    user-select: none; -webkit-user-select: none; }
+  #talkBtn.listening { background: radial-gradient(circle at 35% 30%, #e08a4c, #b3402e);
+    transform: scale(1.05); }
+  .hint { color: #6b7c8c; font-size: 14.5px; text-align: center; }
+  .typed { display: flex; gap: 10px; margin-top: 16px; }
+  .typed input { flex: 1; font-size: 17px; padding: 14px 16px;
+    border: 2px solid #cfdde8; border-radius: 14px; min-width: 0; }
+  .typed button { border: none; cursor: pointer; font-weight: 700; font-size: 16px;
+    padding: 0 22px; border-radius: 14px; background: #3a6ea5; color: #fff; }
+  .status { text-align: center; color: #6b7c8c; min-height: 22px; margin-top: 10px; font-size: 15px; }
+  body.distress { background: #f4f1ea; }
+  body.distress .card { border: 2px solid #b3402e; }
+  .score-card { border-left: 6px solid #2f7d6b; }
+  .score-num { font-size: 40px; font-weight: 800; color: #2f7d6b; }
+  blockquote { background: #f2f7fa; border-left: 4px solid #3a6ea5;
+    padding: 12px 16px; border-radius: 0 12px 12px 0; margin: 10px 0;
+    font-style: italic; line-height: 1.55; }
+  .alt { background: #eef7f2; border-radius: 12px; padding: 12px 16px; line-height: 1.55; }
+  .timeline { display: flex; align-items: flex-end; gap: 6px; height: 110px;
+    margin-top: 14px; border-bottom: 2px solid #cfdde8; padding: 0 4px; }
+  .bar { flex: 1; background: linear-gradient(180deg, #4aa58c, #2f7d6b);
+    border-radius: 6px 6px 0 0; min-height: 4px; position: relative; }
+  .bar span { position: absolute; top: -20px; left: 50%; transform: translateX(-50%);
+    font-size: 11px; font-weight: 700; color: #46606f; }
+  .small { color: #6b7c8c; font-size: 13.5px; margin-top: 14px; line-height: 1.55; }
+  dialog { border: none; border-radius: 18px; padding: 26px; max-width: 440px;
+    width: calc(100% - 32px); margin: auto; box-shadow: 0 20px 50px rgba(0,0,0,.25); }
+  dialog::backdrop { background: rgba(20,35,50,.45); }
 </style>
 </head>
 <body>
+<button id="trainerBtn" type="button">Trainer help</button>
 <div class="wrap">
-  <header>
-    <span class="badge">AI Tutor Agent</span>
-    <h1>Mini AI Tutor</h1>
-    <p class="tagline">Pick a topic — simple explanation first, then the detail, then a quick quiz.</p>
-  </header>
-  <div class="topics" id="topics"></div>
-  <div id="lesson"></div>
-  <footer>Built with Python &middot; ELI5 &rarr; Detail &rarr; Quiz &rarr; Score</footer>
-</div>
-<script>
-const ICONS = { 'Photosynthesis': ['\\u{1F331}', 'How plants make food'],
-                'Fractions': ['\\u{1F9EE}', 'Parts of a whole'],
-                "Newton's Laws of Motion": ['\\u{1F34E}', 'Why things move'],
-                'The Water Cycle': ['\\u{1F4A7}', 'Rain, clouds, repeat'],
-                'Electricity Basics': ['\\u{26A1}', 'Current, voltage, circuits'],
-                'The Solar System': ['\\u{1FA90}', 'Eight planets, one Sun'] };
-let names = [], quiz = [], score = 0, current = 0, topicName = '';
 
-async function loadTopics() {
-  names = await (await fetch('/api/topics')).json();
-  document.getElementById('topics').innerHTML = names.map((n, i) => {
-    const [icon, sub] = ICONS[n] || ['\\u{1F4DA}', 'Start learning'];
-    return `<button class="topic" id="topic-${i}" onclick="start(${i})">
-      <span class="icon">${icon}</span>${n}<span class="sub">${sub}</span></button>`;
-  }).join('');
-}
-
-async function start(i) {
-  topicName = names[i];
-  document.querySelectorAll('.topic').forEach((b, j) =>
-    b.classList.toggle('active', i === j));
-  const t = await (await fetch('/api/topic', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({name: topicName})
-  })).json();
-  quiz = t.quiz; score = 0; current = 0;
-  document.getElementById('lesson').innerHTML = `
+  <!-- Screen 1: start -->
+  <section id="screen-start" class="screen active" aria-labelledby="startTitle">
+    <h1 id="startTitle">Practise with Margaret</h1>
     <div class="card">
-      <h2>${t.title}</h2>
-      <span class="label eli5">Simple version (ELI5)</span>
-      <p class="eli5-text">${t.eli5}</p>
-      <span class="label detail">Detailed explanation</span>
-      <ul class="detail-list">${t.detail.map(d => `<li>${d}</li>`).join('')}</ul>
+      <h2>The scenario</h2>
+      <p>Margaret is 82 and lives in a care home. She has mild memory loss
+      and is reluctant to shower — the water feels cold, she worries about
+      slipping, and she does not like being rushed. Your job is to talk with
+      her kindly, explain, offer choices, and ask for her consent. Accepting
+      “not now”, or offering a wash at the sink, can also be good care.</p>
+      <div class="notice"><strong>Please note:</strong> Margaret is a
+      fictional resident created for practice. No real student or resident
+      data is used or stored. Sessions live in memory only and disappear
+      when the server restarts.</div>
+      <p class="small">You can speak (hold the big button) or type.
+      Scores stay hidden while you talk; feedback comes at the end.</p>
+      <button class="btn secondary" id="micTestBtn" type="button">Test my microphone</button>
+      <p class="status" id="micStatus" role="status"></p>
+      <button class="btn" id="beginBtn" type="button">Begin practice</button>
     </div>
-    <div id="quiz"></div>`;
-  showQuestion();
-  document.getElementById('lesson').scrollIntoView({behavior: 'smooth'});
+  </section>
+
+  <!-- Screen 2: conversation -->
+  <section id="screen-talk" class="screen" aria-labelledby="talkTitle">
+    <h1 id="talkTitle" class="who" style="font-size:15px">Margaret, 82</h1>
+    <div class="card">
+      <div class="avatar-box" aria-hidden="true">
+        <svg width="190" height="190" viewBox="0 0 200 200" role="img" aria-label="Drawn avatar of Margaret">
+          <circle cx="100" cy="42" r="24" fill="#cfd6dd"/>
+          <circle cx="100" cy="108" r="66" fill="#f3cfae"/>
+          <path d="M34 104 a66 66 0 0 1 132 0 l0 -14 a66 52 0 0 0 -132 0 z" fill="#cfd6dd"/>
+          <circle cx="76" cy="108" r="6" fill="#33414e"/>
+          <circle cx="124" cy="108" r="6" fill="#33414e"/>
+          <path id="browL" d="M62 92 q14 -7 28 0" stroke="#8a97a3" stroke-width="5" fill="none" stroke-linecap="round"/>
+          <path id="browR" d="M110 92 q14 -7 28 0" stroke="#8a97a3" stroke-width="5" fill="none" stroke-linecap="round"/>
+          <circle cx="60" cy="132" r="10" fill="#eeb9a0" opacity=".65"/>
+          <circle cx="140" cy="132" r="10" fill="#eeb9a0" opacity=".65"/>
+          <path id="mouth" d="M82 146 q18 8 36 0" stroke="#9a5b4f" stroke-width="5" fill="none" stroke-linecap="round"/>
+          <circle cx="46" cy="122" r="5" fill="#f2b544"/>
+          <circle cx="154" cy="122" r="5" fill="#f2b544"/>
+        </svg>
+      </div>
+      <p class="caption" id="caption" aria-live="polite"></p>
+      <div class="talk-row">
+        <button id="talkBtn" type="button" aria-label="Hold to talk">Hold<br>to talk</button>
+        <p class="hint" id="talkHint">Press and hold, speak, then let go. Or type below.</p>
+      </div>
+      <form class="typed" id="typedForm">
+        <label class="who" for="typedInput" style="position:absolute;left:-9999px">Type what you would say</label>
+        <input id="typedInput" type="text" autocomplete="off"
+               placeholder="Type what you would say to Margaret…">
+        <button type="submit">Send</button>
+      </form>
+      <p class="status" id="talkStatus" role="status"></p>
+      <div class="transcript" id="transcript" aria-label="Conversation so far"></div>
+      <button class="btn" id="endBtn" type="button">End session</button>
+    </div>
+  </section>
+
+  <!-- Screen 3: feedback -->
+  <section id="screen-feedback" class="screen" aria-labelledby="fbTitle">
+    <h1 id="fbTitle">Your feedback</h1>
+    <div id="feedbackCards"></div>
+    <div class="card">
+      <h2>Trust timeline</h2>
+      <p class="small">Margaret's trust after each of your turns (0–100).
+      Patience, choice and explanation raise it; rushing and force lower it.</p>
+      <div class="timeline" id="timeline"></div>
+      <p class="small" id="sessionMeta"></p>
+      <button class="btn" id="againBtn" type="button">Practise again</button>
+    </div>
+  </section>
+</div>
+
+<dialog id="trainerDialog" aria-labelledby="trainerTitle">
+  <h2 id="trainerTitle">Trainer help</h2>
+  <p>If you feel distressed at any point, stop the practice and contact
+  your trainer straight away. You do not need to finish the session.
+  If you feel unsafe, contact your local emergency services.</p>
+  <button class="btn" id="trainerClose" type="button">Close</button>
+</dialog>
+
+<script>
+let sessionId = null, recognition = null, listening = false, busy = false;
+const $ = id => document.getElementById(id);
+
+function show(screen) {
+  document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+  $('screen-' + screen).classList.add('active');
+  window.scrollTo({top: 0});
 }
 
-function showQuestion() {
-  const box = document.getElementById('quiz');
-  if (current >= quiz.length) {
-    const msg = score === 3 ? 'Perfect score - you have got this topic down.'
-      : score >= 1 ? 'Good start - one more read and you will nail it.'
-      : 'No worries - learning starts with trying.';
-    box.innerHTML = `<div class="card"><div class="score-box">
-      <span class="label quiz">Final score</span>
-      <div class="score-num">${score}/${quiz.length}</div>
-      <p class="score-msg">${msg}</p>
-      <button class="again-btn show" onclick="window.scrollTo({top:0,behavior:'smooth'})">
-        Try another topic</button>
-      </div></div>`;
+/* ---- Avatar expression (scores themselves stay hidden) ---- */
+function setExpression(name) {
+  const mouth = $('mouth'), browL = $('browL'), browR = $('browR');
+  const faces = {
+    calm:     ['M82 146 q18 8 36 0',  'M62 92 q14 -7 28 0',  'M110 92 q14 -7 28 0'],
+    relieved: ['M78 142 q22 16 44 0', 'M62 90 q14 -8 28 -1', 'M110 89 q14 -7 28 1'],
+    worried:  ['M84 150 q16 -6 32 0', 'M62 88 q14 4 28 6',   'M110 94 q14 -2 28 -6'],
+    upset:    ['M82 154 q18 -12 36 0','M62 86 q14 8 28 10',  'M110 96 q14 -2 28 -10'],
+    neutral:  ['M84 148 h32',         'M62 92 h28',          'M110 92 h28'],
+  };
+  const [m, l, r] = faces[name] || faces.calm;
+  mouth.setAttribute('d', m); browL.setAttribute('d', l); browR.setAttribute('d', r);
+}
+
+/* ---- Speech out ---- */
+function speak(text, neutral) {
+  if (!('speechSynthesis' in window)) return;
+  speechSynthesis.cancel();
+  const utter = new SpeechSynthesisUtterance(text);
+  const voices = speechSynthesis.getVoices();
+  const pick = voices.find(v => /en-GB/i.test(v.lang) &&
+      /female|hazel|sonia|kate|serena/i.test(v.name))
+    || voices.find(v => /^en/i.test(v.lang));
+  if (pick) utter.voice = pick;
+  utter.rate = neutral ? 0.98 : 0.92;   // Margaret is unhurried;
+  utter.pitch = neutral ? 0.85 : 1.05;  // neutral voice sounds different.
+  speechSynthesis.speak(utter);
+}
+if ('speechSynthesis' in window) speechSynthesis.getVoices();
+
+/* ---- Mic test ---- */
+$('micTestBtn').addEventListener('click', async () => {
+  const status = $('micStatus');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    status.textContent = 'Microphone is not available in this browser. You can type instead.';
     return;
   }
-  const q = quiz[current];
-  box.innerHTML = `<div class="card">
-    <span class="label quiz">Quiz &middot; Question ${current + 1} of ${quiz.length}</span>
-    <div class="progress"><div style="width:${(current / quiz.length) * 100}%"></div></div>
-    <p class="question">${q.question}</p>` +
-    q.options.map((o, i) =>
-      `<button class="option" id="opt-${i}" onclick="answer(${i})">
-         <span class="letter">${'ABC'[i]}</span>${o}</button>`).join('') +
-    `<div class="feedback" id="feedback"></div>
-     <button class="next-btn" id="next" onclick="next()">Next question &rarr;</button>
-     </div>`;
-}
-
-function answer(i) {
-  const q = quiz[current];
-  const fb = document.getElementById('feedback');
-  q.options.forEach((o, j) => {
-    const btn = document.getElementById('opt-' + j);
-    btn.disabled = true;
-    if (o === q.answer) btn.classList.add('right');
-    else if (j === i) btn.classList.add('wrong-pick');
-  });
-  if (q.options[i] === q.answer) {
-    score++;
-    fb.className = 'feedback show good';
-    fb.innerHTML = `<b>Correct!</b> ${q.why}`;
-  } else {
-    fb.className = 'feedback show bad';
-    fb.innerHTML = `<b>Not quite.</b> Correct answer: <b>${q.answer}</b>. ${q.why}`;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    stream.getTracks().forEach(t => t.stop());
+    status.textContent = 'Microphone works. You can hold the button and speak.';
+  } catch (e) {
+    status.textContent = 'Microphone was denied. That is fine - you can type your replies instead.';
   }
-  const next = document.getElementById('next');
-  next.textContent = current === quiz.length - 1 ? 'See my score \\u2192' : 'Next question \\u2192';
-  next.classList.add('show');
+});
+
+/* ---- Session flow ---- */
+$('beginBtn').addEventListener('click', async () => {
+  const res = await fetch('/api/session', {method: 'POST'});
+  const data = await res.json();
+  sessionId = data.session_id;
+  $('transcript').innerHTML = '';
+  addLine('Margaret', data.opening, false);
+  $('caption').textContent = data.opening;
+  setExpression('worried');
+  show('talk');
+  speak(data.opening, false);
+});
+
+function addLine(who, text, isStudent) {
+  const p = document.createElement('p');
+  if (isStudent) p.className = 'student';
+  p.innerHTML = '<strong></strong> ';
+  p.querySelector('strong').textContent = who + ':';
+  p.appendChild(document.createTextNode(text));
+  $('transcript').appendChild(p);
+  $('transcript').scrollTop = $('transcript').scrollHeight;
 }
 
-function next() { current++; showQuestion(); }
+async function sendTurn(text) {
+  text = (text || '').trim();
+  if (!text || busy || !sessionId) return;
+  busy = true;
+  $('talkStatus').textContent = 'Margaret is thinking…';
+  addLine('You', text, true);
+  try {
+    const res = await fetch('/api/turn', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({session_id: sessionId, text})
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Something went wrong');
+    $('caption').textContent = data.reply;
+    setExpression(data.expression || 'calm');
+    if (data.distress) {
+      document.body.classList.add('distress');
+      $('talkBtn').disabled = true;
+      $('typedInput').disabled = true;
+      $('talkHint').textContent = 'The role-play has stopped. Please contact your trainer.';
+      speak(data.reply, true);
+    } else {
+      addLine('Margaret', data.reply, false);
+      speak(data.reply, false);
+    }
+    $('talkStatus').textContent = data.mode === 'fallback'
+      ? 'Note: practice is running in offline scripted mode right now.' : '';
+  } catch (e) {
+    $('talkStatus').textContent =
+      'Connection problem - your words were not sent. Please try again, or type instead.';
+  } finally { busy = false; }
+}
 
-loadTopics();
+$('typedForm').addEventListener('submit', e => {
+  e.preventDefault();
+  sendTurn($('typedInput').value);
+  $('typedInput').value = '';
+});
+
+/* ---- Hold to talk ---- */
+function setupRecognition() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return null;
+  const rec = new SR();
+  rec.lang = 'en-GB'; rec.interimResults = true; rec.continuous = false;
+  rec.onresult = e => {
+    let finalText = '', interim = '';
+    for (const result of e.results) {
+      if (result.isFinal) finalText += result[0].transcript;
+      else interim += result[0].transcript;
+    }
+    $('typedInput').value = finalText || interim;
+    if (finalText) sendTurn(finalText);
+  };
+  rec.onerror = e => {
+    stopListening();
+    $('talkStatus').textContent = e.error === 'not-allowed'
+      ? 'Microphone was denied. Please type your reply instead.'
+      : 'I could not hear that clearly. Please try again, or type instead.';
+  };
+  rec.onend = stopListening;
+  return rec;
+}
+function startListening(e) {
+  e.preventDefault();
+  if (busy || listening) return;
+  recognition = recognition || setupRecognition();
+  if (!recognition) {
+    $('talkStatus').textContent =
+      'Voice input is not supported in this browser. Please type instead.';
+    $('typedInput').focus();
+    return;
+  }
+  try {
+    recognition.start();
+    listening = true;
+    $('talkBtn').classList.add('listening');
+    $('talkBtn').innerHTML = 'Listening…<br>let go to send';
+  } catch (err) { /* already running */ }
+}
+function stopListening() {
+  if (recognition && listening) { try { recognition.stop(); } catch (e) {} }
+  listening = false;
+  $('talkBtn').classList.remove('listening');
+  $('talkBtn').innerHTML = 'Hold<br>to talk';
+}
+$('talkBtn').addEventListener('pointerdown', startListening);
+$('talkBtn').addEventListener('pointerup', stopListening);
+$('talkBtn').addEventListener('pointerleave', stopListening);
+$('talkBtn').addEventListener('keydown', e => { if (e.key === ' ') startListening(e); });
+$('talkBtn').addEventListener('keyup', e => { if (e.key === ' ') stopListening(); });
+
+/* ---- End + feedback ---- */
+$('endBtn').addEventListener('click', async () => {
+  if (!sessionId) return;
+  speechSynthesis && speechSynthesis.cancel();
+  const res = await fetch('/api/end', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({session_id: sessionId})
+  });
+  const data = await res.json();
+  $('feedbackCards').innerHTML = data.feedback.map(f => `
+    <div class="card score-card">
+      <h2>${f.title} <span class="score-num">${f.score}</span><span class="small"> / 100</span></h2>
+      ${f.quote ? `<blockquote>“${f.quote.replace(/</g, '&lt;')}”</blockquote>
+        <p class="small">${f.quote_note}</p>`
+        : '<p class="small">No turns were recorded, so there is no quote to show.</p>'}
+      <p style="margin-top:10px"><strong>Try saying:</strong></p>
+      <div class="alt">${f.better_alternative}</div>
+    </div>`).join('');
+  $('timeline').innerHTML = data.timeline.map(t =>
+    `<div class="bar" style="height:${Math.max(4, t.trust)}%" title="Turn ${t.turn}: trust ${t.trust}">
+       <span>${t.trust}</span></div>`).join('');
+  const outcomeText = {
+    agreed_shower: 'Margaret agreed to a shower.',
+    sink_wash: 'Margaret accepted a wash at the sink - good, dignified care.',
+    accepted_not_now: 'You accepted “not now” - respecting refusal is good care.',
+  }[data.outcome] || 'The session ended without an agreement - that can still be good care.';
+  $('sessionMeta').textContent =
+    `${outcomeText} Turns: ${data.turns}. ` +
+    `Model: ${data.model}. Tokens this session: ${data.tokens.total} ` +
+    `(prompt ${data.tokens.prompt} + output ${data.tokens.output}, ${data.tokens.calls} calls).`;
+  show('feedback');
+});
+$('againBtn').addEventListener('click', () => location.reload());
+
+/* ---- Trainer help: visible on every screen ---- */
+$('trainerBtn').addEventListener('click', () => $('trainerDialog').showModal());
+$('trainerClose').addEventListener('click', () => $('trainerDialog').close());
 </script>
 </body>
 </html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send_json(self, data):
+    def send_json(self, data, status=200):
         body = json.dumps(data).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
+    def read_json(self):
+        length = int(self.headers.get("Content-Length", 0))
+        try:
+            return json.loads(self.rfile.read(length) or b"{}")
+        except ValueError:
+            return {}
+
     def do_GET(self):
-        if self.path == "/api/topics":
-            self.send_json([t["title"] for t in TOPICS.values()])
+        if self.path == "/api/health":
+            self.send_json({
+                "ok": True,
+                "model": GEMINI_MODEL,
+                "gemini_key_configured": bool(GEMINI_API_KEY),
+                "mode": "gemini" if GEMINI_API_KEY else "fallback",
+            })
         else:
             body = PAGE.encode()
             self.send_response(200)
@@ -261,26 +847,43 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_POST(self):
-        length = int(self.headers.get("Content-Length", 0))
-        data = json.loads(self.rfile.read(length) or b"{}")
-        name = str(data.get("name", "")).lower()
-        for key, topic in TOPICS.items():
-            if name in key or key in name or name in topic["title"].lower():
-                self.send_json(topic)
+        data = self.read_json()
+        if self.path == "/api/session":
+            session = new_session()
+            self.send_json({"session_id": session["id"],
+                            "opening": OPENING_LINE})
+            return
+        session = SESSIONS.get(str(data.get("session_id", "")))
+        if session is None:
+            self.send_json({"error": "Unknown session. Please start again."},
+                           status=404)
+            return
+        if self.path == "/api/turn":
+            if session["ended"]:
+                self.send_json({"error": "This session has ended."}, status=409)
                 return
-        self.send_response(404)
-        self.end_headers()
+            text = str(data.get("text", "")).strip()
+            if not text:
+                self.send_json({"error": "Empty turn."}, status=400)
+                return
+            self.send_json(process_turn(session, text[:1000]))
+        elif self.path == "/api/end":
+            session["ended"] = True
+            self.send_json(build_feedback(session))
+        else:
+            self.send_json({"error": "Not found."}, status=404)
 
     def log_message(self, *args):
-        pass  # keep the terminal quiet
+        pass  # token logs are printed explicitly; keep the rest quiet
 
 
 if __name__ == "__main__":
-    # Locally this is localhost:8000; on a host, PORT/HOST come from env.
     port = int(os.environ.get("PORT", "8000"))
     host = os.environ.get("HOST", "0.0.0.0")
-    print(f"Mini AI Tutor running at http://{host}:{port}  (Ctrl+C to stop)")
+    mode = "gemini" if GEMINI_API_KEY else "fallback (no GEMINI_API_KEY)"
+    print(f"Margaret care practice at http://{host}:{port} - mode: {mode}, "
+          f"model: {GEMINI_MODEL}", flush=True)
     try:
-        HTTPServer((host, port), Handler).serve_forever()
+        ThreadingHTTPServer((host, port), Handler).serve_forever()
     except KeyboardInterrupt:
-        print("\nBye! Keep learning.")
+        print("\nBye.")
