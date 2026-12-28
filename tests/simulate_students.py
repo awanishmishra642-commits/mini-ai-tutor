@@ -132,6 +132,63 @@ def main():
         check("distressed: session is ended", status == 409,
               f"status={status}")
 
+
+        # 5. Repetition cannot farm trust or agreement.
+        same = ("Hello Margaret, I understand you feel nervous. "
+                "Take your time, I'm listening.")
+        replies, feedback = play([same] * 6)
+        trust = feedback["timeline"][-1]["trust"]
+        check("repetition: trust is not farmed", trust < 70,
+              f"trust={trust}")
+        check("repetition: no agreement without consent",
+              feedback["outcome"] is None)
+
+        # 6. Generic consent ("may I sit down?") is not shower consent.
+        replies, feedback = play([
+            "Hello Margaret, I understand. Take your time.",
+            "Margaret, the warm water can help you feel fresh because "
+            "it relaxes your muscles, step by step.",
+            "Would you like tea now or later instead? Your choice, Margaret.",
+            "Margaret, may I sit down? Is it okay?",
+        ])
+        check("generic consent: no shower agreement",
+              feedback["outcome"] != "agreed_shower",
+              f"outcome={feedback['outcome']}")
+
+        # 7. Instructions to Margaret are not student distress, and
+        #    negated reassurance is not rushing/force.
+        replies, feedback = play([
+            "Please stop moving for a moment, Margaret, so you don't slip.",
+            "I won't hurry you, Margaret, and you don't have to shower. "
+            "There's no rush.",
+        ])
+        check("false positive: 'please stop moving' is not distress",
+              replies[0][1]["distress"] is False)
+        trust = feedback["timeline"][-1]["trust"]
+        check("negation: reassurance does not lower trust", trust >= 35,
+              f"trust={trust}")
+
+        # 8. API hardening: unknown route, oversized turn, bad types.
+        try:
+            urllib.request.urlopen(BASE + "/nope", timeout=5)
+            status = 200
+        except urllib.error.HTTPError as error:
+            status = error.code
+        check("api: unknown route is 404", status == 404, f"status={status}")
+        _, session = call("/api/session")
+        status, _ = call("/api/turn", {
+            "session_id": session["session_id"], "text": "x" * 1001})
+        check("api: overlong turn rejected, not truncated", status == 400,
+              f"status={status}")
+        status, _ = call("/api/turn", {
+            "session_id": session["session_id"], "text": 123})
+        check("api: non-string text rejected", status == 400,
+              f"status={status}")
+        check("feedback: actual mode reported",
+              feedback["mode"] == "fallback"
+              and "fallback" in feedback["model"],
+              f"mode={feedback['mode']} model={feedback['model']}")
+
         print("\nAll simulations passed.")
     finally:
         server.terminate()
