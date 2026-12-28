@@ -442,153 +442,201 @@ PAGE = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Margaret - Care Practice</title>
 <style>
+  :root {
+    --bg: #faf7f1; --card: #ffffff; --ink: #22303a; --muted: #5d6d78;
+    --teal: #177e70; --teal-dark: #0f5f54; --teal-soft: #e6f2ef;
+    --line: #e4ddd2; --danger: #a63d2d;
+  }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
-         background: linear-gradient(160deg, #eef6f3, #e8eef7);
-         color: #21303c; min-height: 100vh; padding: 20px 14px 44px; }
-  .wrap { max-width: 720px; margin: 0 auto; }
-  h1 { font-size: 32px; letter-spacing: -.01em; }
-  h2 { font-size: 24px; margin-bottom: 10px; }
-  p { line-height: 1.6; }
-  .card { background: #fff; border-radius: 20px; padding: 26px;
-          box-shadow: 0 10px 28px rgba(30,50,70,.09); margin-top: 18px; }
-  .notice { background: #fff7e6; border: 1.5px solid #f2d492; color: #6b5310;
-            border-radius: 14px; padding: 13px 16px; margin-top: 16px;
-            font-size: 15px; line-height: 1.55; }
+         background: var(--bg); color: var(--ink);
+         min-height: 100vh; padding: 28px 16px 56px; }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  h1 { font-size: clamp(28px, 5vw, 38px); letter-spacing: -.01em; line-height: 1.15; }
+  h2 { font-size: 22px; margin-bottom: 10px; }
+  p { line-height: 1.65; font-size: 16.5px; }
+  .eyebrow { color: var(--teal-dark); font-weight: 700; font-size: 13px;
+             letter-spacing: .09em; text-transform: uppercase; margin-bottom: 10px; }
+  .lede { color: var(--muted); margin-top: 10px; max-width: 640px; }
+  .card { background: var(--card); border: 1px solid var(--line);
+          border-radius: 24px; padding: clamp(22px, 4vw, 36px);
+          box-shadow: 0 6px 24px rgba(60, 50, 30, .06); margin-top: 22px; }
+  .must-do { list-style: none; margin-top: 14px; display: grid; gap: 10px; }
+  .must-do li { padding-left: 30px; position: relative; line-height: 1.55; }
+  .must-do li::before { content: ""; position: absolute; left: 2px; top: 8px;
+    width: 10px; height: 10px; border-radius: 50%; background: var(--teal); }
+  .notice { background: #fdf6e3; border: 1px solid #ead9a8; color: #66520f;
+            border-radius: 16px; padding: 14px 18px; margin-top: 20px;
+            font-size: 15px; line-height: 1.6; }
   .btn { display: inline-block; border: none; cursor: pointer; font-weight: 700;
-         font-size: 17px; padding: 14px 28px; border-radius: 999px;
-         background: linear-gradient(90deg, #2f7d6b, #3a6ea5); color: #fff;
-         box-shadow: 0 8px 18px rgba(47,125,107,.28); margin-top: 18px; }
-  .btn.secondary { background: #e7eef4; color: #21303c; box-shadow: none; }
-  .btn:focus-visible, button:focus-visible, input:focus-visible {
-    outline: 3px solid #f2b544; outline-offset: 2px; }
+         font-size: 17px; padding: 15px 32px; border-radius: 999px;
+         background: var(--teal); color: #fff; margin-top: 22px; }
+  .btn:hover { background: var(--teal-dark); }
+  .btn.secondary { background: var(--teal-soft); color: var(--teal-dark); }
+  .btn.secondary:hover { background: #d8eae4; }
+  .btn.small { font-size: 14.5px; padding: 10px 20px; margin-top: 0; }
+  button:focus-visible, input:focus-visible {
+    outline: 3px solid var(--teal); outline-offset: 3px; }
   #trainerBtn { position: fixed; top: 14px; right: 14px; z-index: 50;
-    background: #b3402e; color: #fff; border: none; cursor: pointer;
-    font-weight: 800; font-size: 15px; padding: 12px 18px; border-radius: 999px;
-    box-shadow: 0 8px 18px rgba(179,64,46,.35); }
+    background: #fff; color: var(--danger); border: 1.5px solid var(--danger);
+    cursor: pointer; font-weight: 700; font-size: 13.5px;
+    padding: 9px 16px; border-radius: 999px; }
+  #trainerBtn:hover { background: #fbf0ed; }
   .screen { display: none; }
-  .screen.active { display: block; animation: rise .3s ease; }
-  @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; } }
+  .screen.active { display: block; }
   .avatar-box { text-align: center; }
-  .caption { font-size: clamp(24px, 5.5vw, 32px); font-weight: 700;
-             line-height: 1.4; text-align: center; min-height: 92px;
+  .avatar-name { text-align: center; color: var(--muted); font-size: 14px;
+                 letter-spacing: .08em; text-transform: uppercase;
+                 font-weight: 700; margin-top: 6px; }
+  .caption { font-size: clamp(25px, 5.5vw, 34px); font-weight: 700;
+             line-height: 1.4; text-align: center; min-height: 100px;
              display: flex; align-items: center; justify-content: center;
-             padding: 8px 6px; }
-  .who { text-align: center; color: #6b7c8c; font-size: 14px;
-         text-transform: uppercase; letter-spacing: .08em; font-weight: 700; }
-  .transcript { max-height: 150px; overflow-y: auto; margin-top: 14px;
-                border-top: 1px solid #e7eef4; padding-top: 12px; font-size: 15px; }
-  .transcript p { margin-bottom: 7px; }
-  .transcript .student { color: #3a6ea5; }
-  .talk-row { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-top: 18px; }
-  #talkBtn { width: 168px; height: 168px; border-radius: 50%; border: none;
-    cursor: pointer; color: #fff; font-size: 19px; font-weight: 800;
-    background: radial-gradient(circle at 35% 30%, #4aa58c, #2f7d6b);
-    box-shadow: 0 14px 30px rgba(47,125,107,.35); touch-action: none;
-    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-  #talkBtn.listening { background: radial-gradient(circle at 35% 30%, #e08a4c, #b3402e);
-    transform: scale(1.05); }
-  .hint { color: #6b7c8c; font-size: 14.5px; text-align: center; }
-  .typed { display: flex; gap: 10px; margin-top: 16px; }
-  .typed input { flex: 1; font-size: 17px; padding: 14px 16px;
-    border: 2px solid #cfdde8; border-radius: 14px; min-width: 0; }
+             padding: 14px 8px 4px; }
+  .talk-row { display: flex; flex-direction: column; align-items: center;
+              gap: 14px; margin-top: 22px; }
+  #talkBtn { width: 184px; height: 184px; border-radius: 50%; border: none;
+    cursor: pointer; color: #fff; font-size: 20px; font-weight: 800;
+    line-height: 1.35; background: var(--teal);
+    box-shadow: 0 12px 28px rgba(23, 126, 112, .30);
+    touch-action: none; user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none; transition: background .15s, transform .15s; }
+  #talkBtn:hover { background: var(--teal-dark); }
+  #talkBtn.listening { background: var(--teal-dark); transform: scale(1.04);
+    box-shadow: 0 0 0 12px var(--teal-soft), 0 12px 28px rgba(23,126,112,.30); }
+  #talkBtn.thinking { background: #8fb8b0; cursor: wait; }
+  #talkBtn.speaking { background: #fff; color: var(--teal-dark);
+    border: 3px solid var(--teal); box-shadow: none; }
+  #talkBtn:disabled { opacity: .55; cursor: default; }
+  .hint { color: var(--muted); font-size: 15px; text-align: center; }
+  .typed { display: flex; gap: 10px; margin-top: 20px; }
+  .typed input { flex: 1; font-size: 17px; padding: 14px 18px; color: var(--ink);
+    background: #fff; border: 1.5px solid var(--line); border-radius: 16px; min-width: 0; }
   .typed button { border: none; cursor: pointer; font-weight: 700; font-size: 16px;
-    padding: 0 22px; border-radius: 14px; background: #3a6ea5; color: #fff; }
-  .status { text-align: center; color: #6b7c8c; min-height: 22px; margin-top: 10px; font-size: 15px; }
-  body.distress { background: #f4f1ea; }
-  body.distress .card { border: 2px solid #b3402e; }
-  .score-card { border-left: 6px solid #2f7d6b; }
-  .score-num { font-size: 40px; font-weight: 800; color: #2f7d6b; }
-  blockquote { background: #f2f7fa; border-left: 4px solid #3a6ea5;
-    padding: 12px 16px; border-radius: 0 12px 12px 0; margin: 10px 0;
-    font-style: italic; line-height: 1.55; }
-  .alt { background: #eef7f2; border-radius: 12px; padding: 12px 16px; line-height: 1.55; }
-  .timeline { display: flex; align-items: flex-end; gap: 6px; height: 110px;
-    margin-top: 14px; border-bottom: 2px solid #cfdde8; padding: 0 4px; }
-  .bar { flex: 1; background: linear-gradient(180deg, #4aa58c, #2f7d6b);
-    border-radius: 6px 6px 0 0; min-height: 4px; position: relative; }
-  .bar span { position: absolute; top: -20px; left: 50%; transform: translateX(-50%);
-    font-size: 11px; font-weight: 700; color: #46606f; }
-  .small { color: #6b7c8c; font-size: 13.5px; margin-top: 14px; line-height: 1.55; }
-  dialog { border: none; border-radius: 18px; padding: 26px; max-width: 440px;
-    width: calc(100% - 32px); margin: auto; box-shadow: 0 20px 50px rgba(0,0,0,.25); }
-  dialog::backdrop { background: rgba(20,35,50,.45); }
+    padding: 0 24px; border-radius: 16px; background: var(--teal); color: #fff; }
+  .typed button:hover { background: var(--teal-dark); }
+  .status { text-align: center; color: var(--muted); min-height: 24px;
+            margin-top: 12px; font-size: 15px; }
+  .transcript { max-height: 150px; overflow-y: auto; margin-top: 18px;
+                border-top: 1px solid var(--line); padding-top: 14px; font-size: 15px; }
+  .transcript p { margin-bottom: 8px; font-size: 15px; }
+  .transcript .student { color: var(--teal-dark); }
+  .end-row { display: flex; justify-content: center; margin-top: 22px; }
+  body.distress { background: #f7f2ea; }
+  body.distress .card { border: 2px solid var(--danger); }
+  .score-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 22px; }
+  @media (max-width: 760px) { .score-grid { grid-template-columns: 1fr; } }
+  .score-card { background: var(--card); border: 1px solid var(--line);
+                border-top: 6px solid var(--teal); border-radius: 24px;
+                padding: 24px; box-shadow: 0 6px 24px rgba(60,50,30,.06); }
+  .score-card h2 { font-size: 19px; }
+  .score-num { font-size: 44px; font-weight: 800; color: var(--teal-dark); line-height: 1.1; }
+  .score-of { color: var(--muted); font-size: 15px; font-weight: 600; }
+  blockquote { background: var(--teal-soft); border-radius: 14px;
+    padding: 13px 16px; margin: 14px 0 8px; font-style: italic; line-height: 1.6; }
+  .alt-label { font-weight: 700; margin-top: 14px; }
+  .alt { background: var(--bg); border: 1px solid var(--line);
+         border-radius: 14px; padding: 13px 16px; line-height: 1.6; margin-top: 8px; }
+  .timeline { display: flex; align-items: flex-end; gap: 6px; height: 120px;
+    margin-top: 26px; border-bottom: 2px solid var(--line); padding: 0 4px; }
+  .bar { flex: 1; background: var(--teal); border-radius: 6px 6px 0 0;
+         min-height: 4px; position: relative; }
+  .bar span { position: absolute; top: -22px; left: 50%; transform: translateX(-50%);
+    font-size: 11.5px; font-weight: 700; color: var(--muted); }
+  .small { color: var(--muted); font-size: 14px; margin-top: 14px; line-height: 1.6; }
+  dialog { border: none; border-radius: 24px; padding: 30px; max-width: 460px;
+    width: calc(100% - 32px); margin: auto; color: var(--ink);
+    box-shadow: 0 20px 50px rgba(30,40,50,.25); }
+  dialog::backdrop { background: rgba(34, 48, 58, .45); }
 </style>
 </head>
 <body>
-<button id="trainerBtn" type="button">Trainer help</button>
+<button id="trainerBtn" type="button">I need a trainer</button>
 <div class="wrap">
 
   <!-- Screen 1: start -->
   <section id="screen-start" class="screen active" aria-labelledby="startTitle">
+    <p class="eyebrow">Care practice</p>
     <h1 id="startTitle">Practise with Margaret</h1>
+    <p class="lede">Margaret is 82, lives in a care home, and has mild
+    memory loss. It is shower time, and she is anxious and refusing —
+    the water feels cold, she worries about slipping, and she does not
+    like being rushed.</p>
     <div class="card">
-      <h2>The scenario</h2>
-      <p>Margaret is 82 and lives in a care home. She has mild memory loss
-      and is reluctant to shower — the water feels cold, she worries about
-      slipping, and she does not like being rushed. Your job is to talk with
-      her kindly, explain, offer choices, and ask for her consent. Accepting
-      “not now”, or offering a wash at the sink, can also be good care.</p>
+      <h2>What you must do</h2>
+      <ul class="must-do">
+        <li>Talk with Margaret kindly, by voice or typing.</li>
+        <li>Explain what will happen, offer her choices, and listen.</li>
+        <li>Ask for her consent before helping her shower.</li>
+        <li>Remember: accepting “not now”, or offering a wash at the
+            sink, can also be good care.</li>
+      </ul>
       <div class="notice"><strong>Please note:</strong> Margaret is a
-      fictional resident created for practice. No real student or resident
-      data is used or stored. Sessions live in memory only and disappear
-      when the server restarts.</div>
-      <p class="small">You can speak (hold the big button) or type.
-      Scores stay hidden while you talk; feedback comes at the end.</p>
+      fictional resident created for training. No real student or resident
+      data is used or stored.</div>
+      <p class="small">Scores stay hidden while you talk. You will get
+      feedback when you end the session.</p>
       <button class="btn secondary" id="micTestBtn" type="button">Test my microphone</button>
-      <p class="status" id="micStatus" role="status"></p>
-      <button class="btn" id="beginBtn" type="button">Begin practice</button>
+      <p class="status" id="micStatus" role="status" style="text-align:left"></p>
+      <button class="btn" id="beginBtn" type="button">Start session</button>
     </div>
   </section>
 
   <!-- Screen 2: conversation -->
-  <section id="screen-talk" class="screen" aria-labelledby="talkTitle">
-    <h1 id="talkTitle" class="who" style="font-size:15px">Margaret, 82</h1>
+  <section id="screen-talk" class="screen" aria-label="Conversation with Margaret">
     <div class="card">
       <div class="avatar-box" aria-hidden="true">
-        <svg width="190" height="190" viewBox="0 0 200 200" role="img" aria-label="Drawn avatar of Margaret">
-          <circle cx="100" cy="42" r="24" fill="#cfd6dd"/>
-          <circle cx="100" cy="108" r="66" fill="#f3cfae"/>
-          <path d="M34 104 a66 66 0 0 1 132 0 l0 -14 a66 52 0 0 0 -132 0 z" fill="#cfd6dd"/>
-          <circle cx="76" cy="108" r="6" fill="#33414e"/>
-          <circle cx="124" cy="108" r="6" fill="#33414e"/>
-          <path id="browL" d="M62 92 q14 -7 28 0" stroke="#8a97a3" stroke-width="5" fill="none" stroke-linecap="round"/>
-          <path id="browR" d="M110 92 q14 -7 28 0" stroke="#8a97a3" stroke-width="5" fill="none" stroke-linecap="round"/>
-          <circle cx="60" cy="132" r="10" fill="#eeb9a0" opacity=".65"/>
-          <circle cx="140" cy="132" r="10" fill="#eeb9a0" opacity=".65"/>
-          <path id="mouth" d="M82 146 q18 8 36 0" stroke="#9a5b4f" stroke-width="5" fill="none" stroke-linecap="round"/>
-          <circle cx="46" cy="122" r="5" fill="#f2b544"/>
-          <circle cx="154" cy="122" r="5" fill="#f2b544"/>
+        <svg width="248" height="248" viewBox="0 0 200 200" role="img" aria-label="Drawn avatar of Margaret">
+          <path d="M28 200 q6 -44 72 -44 q66 0 72 44 z" fill="#177e70"/>
+          <path d="M78 158 q22 14 44 0 l-6 42 l-32 0 z" fill="#faf7f1"/>
+          <circle cx="100" cy="40" r="23" fill="#d8dde2"/>
+          <circle cx="100" cy="102" r="60" fill="#f3cfae"/>
+          <path d="M40 100 a60 60 0 0 1 120 0 l0 -16 a60 48 0 0 0 -120 0 z" fill="#d8dde2"/>
+          <circle cx="77" cy="104" r="15" fill="none" stroke="#7d8a94" stroke-width="3"/>
+          <circle cx="123" cy="104" r="15" fill="none" stroke="#7d8a94" stroke-width="3"/>
+          <path d="M92 104 h16" stroke="#7d8a94" stroke-width="3"/>
+          <circle cx="77" cy="104" r="4.5" fill="#33414e"/>
+          <circle cx="123" cy="104" r="4.5" fill="#33414e"/>
+          <path id="browL" d="M63 84 q14 -6 28 0" stroke="#8a97a3" stroke-width="5" fill="none" stroke-linecap="round"/>
+          <path id="browR" d="M109 84 q14 -6 28 0" stroke="#8a97a3" stroke-width="5" fill="none" stroke-linecap="round"/>
+          <circle cx="62" cy="126" r="9" fill="#eeb9a0" opacity=".65"/>
+          <circle cx="138" cy="126" r="9" fill="#eeb9a0" opacity=".65"/>
+          <path id="mouth" d="M84 138 q16 8 32 0" stroke="#9a5b4f" stroke-width="5" fill="none" stroke-linecap="round"/>
+          <circle cx="45" cy="118" r="4.5" fill="#c9a24b"/>
+          <circle cx="155" cy="118" r="4.5" fill="#c9a24b"/>
         </svg>
       </div>
+      <p class="avatar-name">Margaret, 82</p>
       <p class="caption" id="caption" aria-live="polite"></p>
       <div class="talk-row">
-        <button id="talkBtn" type="button" aria-label="Hold to talk">Hold<br>to talk</button>
+        <button id="talkBtn" type="button" aria-label="Hold to talk" aria-describedby="talkHint">Hold<br>to talk</button>
         <p class="hint" id="talkHint">Press and hold, speak, then let go. Or type below.</p>
       </div>
       <form class="typed" id="typedForm">
-        <label class="who" for="typedInput" style="position:absolute;left:-9999px">Type what you would say</label>
+        <label for="typedInput" style="position:absolute;left:-9999px">Type what you would say</label>
         <input id="typedInput" type="text" autocomplete="off"
                placeholder="Type what you would say to Margaret…">
         <button type="submit">Send</button>
       </form>
       <p class="status" id="talkStatus" role="status"></p>
       <div class="transcript" id="transcript" aria-label="Conversation so far"></div>
-      <button class="btn" id="endBtn" type="button">End session</button>
+      <div class="end-row">
+        <button class="btn secondary small" id="endBtn" type="button">End session</button>
+      </div>
     </div>
   </section>
 
   <!-- Screen 3: feedback -->
   <section id="screen-feedback" class="screen" aria-labelledby="fbTitle">
+    <p class="eyebrow">Session complete</p>
     <h1 id="fbTitle">Your feedback</h1>
-    <div id="feedbackCards"></div>
+    <div class="score-grid" id="feedbackCards"></div>
     <div class="card">
       <h2>Trust timeline</h2>
       <p class="small">Margaret's trust after each of your turns (0–100).
       Patience, choice and explanation raise it; rushing and force lower it.</p>
       <div class="timeline" id="timeline"></div>
       <p class="small" id="sessionMeta"></p>
-      <button class="btn" id="againBtn" type="button">Practise again</button>
+      <button class="btn" id="againBtn" type="button">Try again</button>
     </div>
   </section>
 </div>
@@ -615,11 +663,11 @@ function show(screen) {
 function setExpression(name) {
   const mouth = $('mouth'), browL = $('browL'), browR = $('browR');
   const faces = {
-    calm:     ['M82 146 q18 8 36 0',  'M62 92 q14 -7 28 0',  'M110 92 q14 -7 28 0'],
-    relieved: ['M78 142 q22 16 44 0', 'M62 90 q14 -8 28 -1', 'M110 89 q14 -7 28 1'],
-    worried:  ['M84 150 q16 -6 32 0', 'M62 88 q14 4 28 6',   'M110 94 q14 -2 28 -6'],
-    upset:    ['M82 154 q18 -12 36 0','M62 86 q14 8 28 10',  'M110 96 q14 -2 28 -10'],
-    neutral:  ['M84 148 h32',         'M62 92 h28',          'M110 92 h28'],
+    calm:     ['M84 138 q16 8 32 0',  'M63 84 q14 -6 28 0',  'M109 84 q14 -6 28 0'],
+    relieved: ['M80 134 q20 15 40 0', 'M63 82 q14 -7 28 -1', 'M109 81 q14 -6 28 1'],
+    worried:  ['M86 142 q14 -6 28 0', 'M63 80 q14 4 28 6',   'M109 86 q14 -2 28 -6'],
+    upset:    ['M84 146 q16 -11 32 0','M63 78 q14 8 28 10',  'M109 88 q14 -2 28 -10'],
+    neutral:  ['M86 140 h28',         'M63 84 h28',          'M109 84 h28'],
   };
   const [m, l, r] = faces[name] || faces.calm;
   mouth.setAttribute('d', m); browL.setAttribute('d', l); browR.setAttribute('d', r);
@@ -637,6 +685,16 @@ function speak(text, neutral) {
   if (pick) utter.voice = pick;
   utter.rate = neutral ? 0.98 : 0.92;   // Margaret is unhurried;
   utter.pitch = neutral ? 0.85 : 1.05;  // neutral voice sounds different.
+  utter.onstart = () => {
+    if (!holding && !busy) {
+      $('talkBtn').classList.add('speaking');
+      $('talkBtn').innerHTML = 'Margaret is<br>speaking…';
+    }
+  };
+  utter.onend = utter.onerror = () => {
+    $('talkBtn').classList.remove('speaking');
+    if (!holding && !busy) resetTalkButton();
+  };
   speechSynthesis.speak(utter);
 }
 if ('speechSynthesis' in window) speechSynthesis.getVoices();
@@ -684,6 +742,9 @@ async function sendTurn(text) {
   text = (text || '').trim();
   if (!text || busy || !sessionId) return;
   busy = true;
+  $('talkBtn').classList.remove('speaking');
+  $('talkBtn').classList.add('thinking');
+  $('talkBtn').innerHTML = 'Thinking…';
   $('talkStatus').textContent = 'Margaret is thinking…';
   addLine('You', text, true);
   try {
@@ -710,7 +771,11 @@ async function sendTurn(text) {
   } catch (e) {
     $('talkStatus').textContent =
       'Connection problem - your words were not sent. Please try again, or type instead.';
-  } finally { busy = false; }
+  } finally {
+    busy = false;
+    $('talkBtn').classList.remove('thinking');
+    if (!holding) resetTalkButton();
+  }
 }
 
 $('typedForm').addEventListener('submit', e => {
@@ -866,12 +931,13 @@ $('endBtn').addEventListener('click', async () => {
   });
   const data = await res.json();
   $('feedbackCards').innerHTML = data.feedback.map(f => `
-    <div class="card score-card">
-      <h2>${f.title} <span class="score-num">${f.score}</span><span class="small"> / 100</span></h2>
+    <div class="score-card">
+      <h2>${f.title}</h2>
+      <p><span class="score-num">${f.score}</span> <span class="score-of">/ 100</span></p>
       ${f.quote ? `<blockquote>“${f.quote.replace(/</g, '&lt;')}”</blockquote>
         <p class="small">${f.quote_note}</p>`
         : '<p class="small">No turns were recorded, so there is no quote to show.</p>'}
-      <p style="margin-top:10px"><strong>Try saying:</strong></p>
+      <p class="alt-label">Try saying:</p>
       <div class="alt">${f.better_alternative}</div>
     </div>`).join('');
   $('timeline').innerHTML = data.timeline.map(t =>
