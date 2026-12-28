@@ -126,4 +126,112 @@ TOPICS = {
             },
         ],
     },
+    "water cycle": {
+        "title": "The Water Cycle",
+        "eli5": (
+            "Water keeps going around and around: the Sun heats lakes and oceans, "
+            "water rises as invisible vapour, cools into clouds, falls as rain, "
+            "and collects again. Same water, endless loop."
+        ),
+        "detail": [
+            "Evaporation: the Sun's heat turns liquid water from oceans, lakes and rivers into water vapour.",
+            "Transpiration: plants also release water vapour from their leaves.",
+            "Condensation: vapour cools high in the sky and forms tiny droplets - clouds.",
+            "Precipitation: droplets join, get heavy, and fall as rain, snow or hail.",
+            "Collection: water gathers in rivers, lakes, oceans and underground, and the cycle repeats.",
+            "The water you drink today may once have been in a dinosaur's lake - it is recycled, not created.",
+        ],
+        "quiz": [
+            {
+                "question": "What turns liquid water into water vapour?",
+                "options": ["Wind only", "The Sun's heat (evaporation)", "Moonlight"],
+                "answer": "The Sun's heat (evaporation)",
+                "why": "Heat gives water molecules energy to escape as vapour.",
+            },
+            {
+                "question": "Clouds form when water vapour:",
+                "options": ["Heats up more", "Cools and condenses into droplets", "Turns into ice instantly"],
+                "answer": "Cools and condenses into droplets",
+                "why": "Cooling vapour condenses around tiny dust particles, forming cloud droplets.",
+            },
+            {
+                "question": "Rain, snow and hail falling from clouds is called:",
+                "options": ["Precipitation", "Evaporation", "Collection"],
+                "answer": "Precipitation",
+                "why": "Precipitation is any water falling from the sky to the ground.",
+            },
+        ],
+    },
+    "electricity": {
+        "title": "Electricity Basics",
+        "eli5": (
+            "Electricity is tiny particles called electrons moving through a wire, "
+            "like water flowing through a pipe. A battery is the pump that pushes "
+            "them, and a bulb glows when they pass through it."
+        ),
+        "detail": [
+            "Current is the flow of electrons through a conductor like copper wire, measured in amperes (A).",
+            "Voltage is the push behind the flow, like water pressure in a pipe, measured in volts (V).",
+            "Resistance slows the flow, like a narrow pipe, measured in ohms.",
+            "Ohm's law connects them: Voltage = Current x Resistance (V = IR).",
+            "A circuit must be a closed loop - break the loop (switch off) and current stops.",
+            "Conductors (metals) let electrons flow easily; insulators (rubber, plastic) block them.",
+        ],
+        "quiz": [
+            {
+                "question": "Electric current is the flow of:",
+                "options": ["Protons", "Electrons", "Light"],
+                "answer": "Electrons",
+                "why": "In a wire, moving electrons carry the current.",
+            },
+            {
+                "question": "If voltage is 12V and resistance is 4 ohms, current is:",
+                "options": ["48A", "3A", "16A"],
+                "answer": "3A",
+                "why": "Ohm's law: I = V / R = 12 / 4 = 3 amperes.",
+            },
+            {
+                "question": "Which material is an insulator?",
+                "options": ["Copper", "Rubber", "Aluminium"],
+                "answer": "Rubber",
+                "why": "Rubber blocks electron flow, which is why wires are coated with it.",
+            },
+        ],
+    },
+    "solar system": {
+        "title": "The Solar System",
+        "eli5": (
+            "Our solar system is the Sun in the middle with eight planets going "
+            "around it, like runners on a round track. Earth is the third runner, "
+            "at just the right distance - not too hot, not too cold."
+        ),
+        "detail": [
+            "The Sun holds 99.8% of the solar system's mass; its gravity keeps planets in orbit.",
+            "Eight planets in order: Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune.",
+            "The first four are small rocky planets; the last four are giant gas/ice planets.",
+            "Jupiter is the biggest planet - over 1,300 Earths could fit inside it.",
+            "Earth is in the 'Goldilocks zone' where liquid water can exist on the surface.",
+            "A year is one full orbit around the Sun; a day is one spin on the planet's axis.",
+        ],
+        "quiz": [
+            {
+                "question": "Which planet is closest to the Sun?",
+                "options": ["Venus", "Mercury", "Mars"],
+                "answer": "Mercury",
+                "why": "Mercury is the first planet from the Sun, followed by Venus, then Earth.",
+            },
+            {
+                "question": "Which is the largest planet in our solar system?",
+                "options": ["Saturn", "Neptune", "Jupiter"],
+                "answer": "Jupiter",
+                "why": "Jupiter is so big that all other planets could fit inside it.",
+            },
+            {
+                "question": "What keeps planets orbiting the Sun?",
+                "options": ["Magnetism", "The Sun's gravity", "Solar wind pushing them"],
+                "answer": "The Sun's gravity",
+                "why": "The Sun's huge mass creates gravity that holds planets in their orbits.",
+            },
+        ],
+    },
 }

@@ -5,7 +5,7 @@ Development Intern assignment.
 
 ## What it does
 
-1. You type a topic (Photosynthesis, Fractions, or Newton's Laws).
+1. You pick a topic (Photosynthesis, Fractions, Newton's Laws, The Water Cycle, Electricity Basics, or The Solar System).
 2. It explains the topic in simple words first (ELI5 style).
 3. Then it gives a detailed, point-wise explanation.
 4. It asks 3 quiz questions, one at a time.
@@ -57,7 +57,7 @@ later replace the data source without changing the flow.
 ## What I would improve with more time
 
 - Connect a real LLM API so the tutor can explain any topic the user
-  types, not only the three built-in ones, and generate fresh quiz
+  types, not only the six built-in ones, and generate fresh quiz
   questions each session.
 - Make it adaptive: if the user answers wrong, re-explain that part in
   simpler words and ask a follow-up question before moving on.
